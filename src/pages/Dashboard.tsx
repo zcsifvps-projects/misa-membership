@@ -1,0 +1,309 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
+import { Announcement, Document, MemberStats, MembershipStatus, MembershipTier, Payment, Subscription } from '@/types';
+import { Navigate } from 'react-router-dom';
+import { Badge } from '@/components/ui/badge';
+import { BackupManager } from '@/components/dashboard/BackupManager';
+import { AuditLogViewer } from '@/components/AuditLogViewer';
+import { RegistrationApproval } from '@/components/RegistrationApproval';
+import { MemberManagement } from '@/components/MemberManagement';
+import { MemberProfile } from '@/components/MemberProfile';
+import { MembershipCertificate } from '@/components/MembershipCertificate';
+import { KycApplicationForm } from '@/components/KycApplicationForm';
+import { memberService } from '@/services/memberService';
+import { Sidebar } from '@/components/dashboard/Sidebar';
+import { OverviewTab } from '@/components/dashboard/OverviewTab';
+import { SubscriptionTab } from '@/components/dashboard/SubscriptionTab';
+import { AnalyticsTab } from '@/components/dashboard/AnalyticsTab';
+import { PaymentsTab } from '@/components/dashboard/PaymentsTab';
+import { NotificationsTab } from '@/components/dashboard/NotificationsTab';
+import { AnnouncementsTab } from '@/components/dashboard/AnnouncementsTab';
+import { SettingsTab } from '@/components/dashboard/SettingsTab';
+import { toast } from 'sonner';
+import { Megaphone as MegaphoneIcon, Menu } from 'lucide-react';
+const getStatusBadge = (status: MembershipStatus) => {
+  const variants = {
+    active: 'bg-green-100 text-green-800 hover:bg-green-100',
+    pending: 'bg-yellow-100 text-yellow-800 hover:bg-yellow-100',
+    inactive: 'bg-gray-100 text-gray-800 hover:bg-gray-100',
+    suspended: 'bg-red-100 text-red-800 hover:bg-red-100',
+    expired: 'bg-orange-100 text-orange-800 hover:bg-orange-100',
+  };
+  return <Badge className={variants[status]}>{status}</Badge>;
+};
+
+const getTierBadge = (tier: MembershipTier) => {
+  const variants = {
+    bronze: 'bg-orange-100 text-orange-800 hover:bg-orange-100',
+    silver: 'bg-gray-100 text-gray-800 hover:bg-gray-100',
+    gold: 'bg-yellow-100 text-yellow-800 hover:bg-yellow-100',
+    student: 'bg-blue-100 text-blue-800 hover:bg-blue-100',
+    institution: 'bg-indigo-100 text-indigo-800 hover:bg-indigo-100',
+  };
+  return <Badge className={variants[tier]}>{tier}</Badge>;
+};
+
+const Dashboard = () => {
+  const { user, logout, hasRole, hasPermission } = useAuth();
+  const [activeTab, setActiveTab] = useState('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [certificate, setCertificate] = useState<Document | null>(null);
+  const [currentSubscription, setCurrentSubscription] = useState<Subscription | null>(null);
+  const [userPayments, setUserPayments] = useState<Payment[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [lastAnnouncementId, setLastAnnouncementId] = useState<string | null>(null);
+  const [certConfig, setCertConfig] = useState({
+    signatory1Name: 'Austin Kayanda', signatory1Title: 'National Director', signatory1Script: 'Kayanda',
+    signatory2Name: 'Dyson Goma', signatory2Title: 'Chairperson-Membership Committee', signatory2Script: 'Dyson Goma',
+  });
+  const [stats, setStats] = useState<MemberStats>({
+    totalMembers: 0,
+    activeMembers: 0,
+    pendingMembers: 0,
+    expiredMembers: 0,
+    byStatus: {
+      active: 0,
+      pending: 0,
+      inactive: 0,
+      suspended: 0,
+      expired: 0,
+    },
+    newMembersThisMonth: 0,
+    revenueThisMonth: 0,
+    revenueThisYear: 0,
+    pendingApprovals: 0,
+    byCategory: {
+      individual: 0,
+      institutional: 0,
+    },
+    byTier: {
+      bronze: 0,
+      silver: 0,
+      gold: 0,
+      student: 0,
+      institution: 0,
+    },
+  });
+
+  const isAdmin = hasRole(['admin']);
+  const hasActiveSubscription =
+    !!currentSubscription && new Date(currentSubscription.endDate).getTime() > Date.now();
+  const canAccessMemberFeatures = isAdmin || hasActiveSubscription;
+
+  const loadAnnouncements = useCallback(async () => {
+    try {
+      const data = await memberService.getAnnouncements(undefined, user?.id);
+      setAnnouncements(data);
+      
+      // Notify if new announcement arrived
+      if (data.length > 0 && lastAnnouncementId && data[0].id !== lastAnnouncementId) {
+        toast.info(data[0].title, {
+          description: data[0].content.substring(0, 100) + '...',
+          icon: <MegaphoneIcon className="h-4 w-4 text-blue-600" />,
+          action: {
+            label: 'View',
+            onClick: () => setActiveTab('notifications')
+          }
+        });
+      }
+      
+      if (data.length > 0) {
+        setLastAnnouncementId(data[0].id);
+      }
+    } catch (error) {
+      console.error('Failed to load announcements:', error);
+    }
+  }, [lastAnnouncementId, user?.id]);
+
+  const loadSubscriptionData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [sub, payments] = await Promise.all([
+        memberService.getCurrentSubscription(user.id),
+        memberService.getPayments(user.id)
+      ]);
+      setCurrentSubscription(sub);
+      setUserPayments(payments);
+    } catch (error) {
+      console.error('Failed to load subscription data:', error);
+    }
+  }, [user]);
+
+  const loadCertificate = useCallback(async () => {
+    if (!user) return;
+    try {
+      const cert = await memberService.getCertificate(user.id);
+      setCertificate(cert);
+    } catch (error) {
+      console.error('Failed to load certificate:', error);
+    }
+  }, [user]);
+
+  const loadStats = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const memberStats = await memberService.getMemberStats();
+      setStats(memberStats);
+    } catch (error) {
+      console.error('Failed to load stats:', error);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    fetch('/api/config/certificate').then(r => r.json()).then(setCertConfig).catch(() => {});
+  }, []);
+  useEffect(() => {
+    loadStats();
+    if (user && !isAdmin) {
+      loadCertificate();
+      loadSubscriptionData();
+    }
+    loadAnnouncements();
+  }, [activeTab, isAdmin, loadAnnouncements, loadCertificate, loadStats, loadSubscriptionData, user]);
+
+  useEffect(() => {
+    if (isAdmin) return;
+    const restrictedTabs = new Set(['certificate']);
+    if (!canAccessMemberFeatures && restrictedTabs.has(activeTab)) {
+      setActiveTab('subscription');
+      toast.warning('Your subscription has expired. Renew to access this feature.');
+    }
+  }, [activeTab, canAccessMemberFeatures, isAdmin]);
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const renderContent = () => {
+    switch (activeTab) {
+      case 'overview':
+        return (
+          <OverviewTab 
+            user={user} 
+            isAdmin={isAdmin}
+            canAccessMemberFeatures={canAccessMemberFeatures}
+            stats={stats} 
+            announcements={announcements}
+            certificate={certificate} 
+            setActiveTab={setActiveTab}
+            getStatusBadge={getStatusBadge}
+            getTierBadge={getTierBadge}
+          />
+        );
+      case 'members':
+        return isAdmin ? <MemberManagement /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'approvals':
+        return isAdmin ? <RegistrationApproval /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'subscription':
+        return (
+          <SubscriptionTab 
+            user={user} 
+            currentSubscription={currentSubscription} 
+            userPayments={userPayments} 
+            loadSubscriptionData={loadSubscriptionData}
+            setStats={setStats}
+            setActiveTab={setActiveTab}
+          />
+        );
+      case 'analytics':
+        return isAdmin ? <AnalyticsTab stats={stats} /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'payments':
+        return isAdmin ? <PaymentsTab /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'backup':
+        return isAdmin ? <BackupManager /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'audit':
+        return isAdmin ? <AuditLogViewer /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'notifications':
+        return <NotificationsTab announcements={announcements} />;
+      case 'announcements':
+        return isAdmin ? <AnnouncementsTab user={user} /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+      case 'kyc':
+        return !isAdmin && (user.registrationStatus === 'draft' || user.registrationStatus === 'requires_info' || !user.registrationStatus) ? (
+          <KycApplicationForm
+            user={user}
+            onSubmitted={async () => {
+              await loadSubscriptionData();
+              setActiveTab('subscription');
+            }}
+          />
+        ) : (
+          <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />
+        );
+      case 'settings':
+        return isAdmin ? <SettingsTab /> : <MemberProfile isOwnProfile={true} userId={user.id} />;
+      case 'profile':
+        return <MemberProfile isOwnProfile={true} userId={user.id} />;
+      case 'certificate':
+        return (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-bold text-gray-900 print:hidden no-print">Official Membership Certificate</h2>
+            <MembershipCertificate 
+              memberName={`${user.firstName} ${user.lastName}`}
+              membershipCategory={user.membershipCategory || 'Individual'}
+              membershipTier={user.membershipTier || 'Bronze'}
+              memberId={user.memberNumber || 'Pending Assignment'}
+              validFrom={currentSubscription ? new Date(currentSubscription.startDate).toLocaleDateString() : 'N/A'}
+              validTo={currentSubscription ? new Date(currentSubscription.endDate).toLocaleDateString() : 'N/A'}
+              signatory1Name={certConfig.signatory1Name}
+              signatory1Title={certConfig.signatory1Title}
+              signatory1Script={certConfig.signatory1Script}
+              signatory2Name={certConfig.signatory2Name}
+              signatory2Title={certConfig.signatory2Title}
+              signatory2Script={certConfig.signatory2Script}
+            />
+          </div>
+        );
+      default:
+        return <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+    }
+  };
+
+  return (
+    <div className="flex h-screen bg-gray-50">
+      {/* Mobile backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-20 bg-black/50 lg:hidden print:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      <div className="print:hidden contents">
+      <Sidebar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        isAdmin={isAdmin}
+        canAccessMemberFeatures={canAccessMemberFeatures}
+        hasPermission={hasPermission}
+        certificate={certificate}
+        logout={logout}
+        registrationStatus={user.registrationStatus}
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+      </div>
+
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+        {/* Mobile top bar */}
+        <div className="lg:hidden print:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-gray-200">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="p-1 rounded-md text-gray-500 hover:text-gray-700 hover:bg-gray-100"
+          >
+            <Menu className="h-6 w-6" />
+          </button>
+          <span className="font-bold text-gray-900 text-sm">MISA Zambia</span>
+          <div className="w-8" />
+        </div>
+
+        <div className="flex-1 overflow-y-auto overflow-x-hidden">
+          <div className="px-4 py-4 sm:px-5 sm:py-5 lg:px-8 lg:py-8">
+            {renderContent()}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Dashboard;

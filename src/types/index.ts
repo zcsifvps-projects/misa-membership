@@ -1,0 +1,629 @@
+export type UserRole = 'admin' | 'member' | 'guest';
+
+export type MembershipStatus = 'pending' | 'active' | 'inactive' | 'suspended' | 'expired';
+
+export type MembershipTier = 'bronze' | 'silver' | 'gold' | 'student' | 'institutional' | 'associate';
+
+export type MembershipCategory = 'individual' | 'institutional';
+
+export type RegistrationStatus = 'draft' | 'submitted' | 'under_review' | 'approved' | 'rejected' | 'requires_info';
+
+export type DocumentType = 'id_proof' | 'address_proof' | 'income_proof' | 'organization_proof' | 'photo' | 'payment_proof' | 'certificate' | 'passport_photo' | 'cv_resume' | 'recommendation_letter' | 'other';
+
+export type DocumentStatus = 'pending' | 'verified' | 'rejected' | 'expired';
+
+export type LifecycleEvent = 'registered' | 'approved' | 'activated' | 'upgraded' | 'downgraded' | 'suspended' | 'reactivated' | 'expired' | 'cancelled';
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export type Permission =
+  // User Management
+  | 'users:read'
+  | 'users:create'
+  | 'users:update'
+  | 'users:delete'
+  | 'users:approve'
+  // Member Management
+  | 'members:read'
+  | 'members:create'
+  | 'members:update'
+  | 'members:delete'
+  | 'members:approve'
+  // Subscription Management
+  | 'subscriptions:read'
+  | 'subscriptions:create'
+  | 'subscriptions:update'
+  | 'subscriptions:delete'
+  | 'subscriptions:upgrade'
+  // Analytics & Reports
+  | 'analytics:read'
+  | 'analytics:export'
+  | 'reports:read'
+  | 'reports:generate'
+  // System Management
+  | 'system:read'
+  | 'system:update'
+  | 'system:backup'
+  | 'system:restore'
+  | 'system:monitor'
+  // Audit & Logs
+  | 'audit:read'
+  | 'audit:export'
+  | 'logs:read'
+  | 'logs:generate'
+  // Settings
+  | 'settings:read'
+  | 'settings:update'
+  | 'settings:manage';
+
+export interface RolePermissions {
+  role: UserRole;
+  permissions: Permission[];
+  description: string;
+}
+
+export interface User {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: UserRole;
+  permissions?: Permission[];
+  membershipStatus: MembershipStatus;
+  membershipTier: MembershipTier;
+  memberNumber?: string;
+  isAssociate?: boolean;
+  membershipCategory?: MembershipCategory;
+  avatar?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  postalCode?: string;
+  dateOfBirth?: string;
+  organization?: string;
+  jobTitle?: string;
+  bio?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLogin?: string;
+  registrationStatus?: RegistrationStatus;
+  registrationDate?: string;
+  approvalDate?: string;
+  approvedBy?: string;
+  rejectionReason?: string;
+  
+  // Revised Journey Fields
+  applicationType?: 'new' | 'renewal' | 'update';
+  membershipYear?: string;
+  preferredCommunication?: 'email' | 'sms' | 'both';
+  consentDataProcessing?: boolean;
+  consentCommunication?: boolean;
+  paymentMethod?: string;
+  paymentReference?: string;
+  paymentAmount?: number;
+  paymentDate?: string;
+  paymentVerificationStatus?: 'pending' | 'verified' | 'rejected';
+  reviewerName?: string;
+  reviewDate?: string;
+  previousMemberNumber?: string;
+  
+  // Individual specific fields
+  gender?: string;
+  nrcNumber?: string;
+  professionalQualifications?: string;
+  currentEmployer?: string;
+  employerAddress?: string;
+  dutyStation?: string;
+  areasOfSpecialization?: string;
+  supervisorName?: string;
+  supervisorPosition?: string;
+  supervisorPhone?: string;
+  supervisorLandline?: string;
+  supervisorEmail?: string;
+  employmentStatus?: 'employed' | 'freelance';
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  supervisorVerificationStatus?: 'pending' | 'verified';
+  
+  // Institutional specific fields
+  dateOfEstablishment?: string;
+  location?: string;
+  areaOfCoverage?: string;
+  languagesUsed?: string;
+  ownership?: string;
+  organizationType?: string;
+  postalAddress?: string;
+  landline?: string;
+  fax?: string;
+  contactPerson?: string;
+  contactPersonPosition?: string;
+  registrationNumber?: string;
+  website?: string;
+  socialMediaHandles?: string;
+  secondaryContactName?: string;
+  secondaryContactPhone?: string;
+  secondaryContactEmail?: string;
+  mediaPlatformType?: string;
+  numberOfStaff?: number;
+}
+
+export interface RegistrationApplication {
+  id: string;
+  userId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone?: string;
+  dateOfBirth?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  postalCode?: string;
+  organization?: string;
+  jobTitle?: string;
+  membershipCategory: MembershipCategory;
+  membershipTier: MembershipTier;
+  memberNumber?: string;
+  isAssociate?: boolean;
+  status: RegistrationStatus;
+  documents: Document[];
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  rejectedAt?: string;
+  rejectedBy?: string;
+  rejectionReason?: string;
+  notes?: string;
+  
+  // Revised Journey Fields
+  applicationType: 'new' | 'renewal' | 'update';
+  membershipYear?: string;
+  preferredCommunication?: 'email' | 'sms' | 'both';
+  consentDataProcessing?: boolean;
+  consentCommunication?: boolean;
+  paymentMethod?: string;
+  paymentReference?: string;
+  paymentAmount?: number;
+  paymentDate?: string;
+  paymentVerificationStatus?: 'pending' | 'verified' | 'rejected';
+  reviewerName?: string;
+  reviewDate?: string;
+  previousMemberNumber?: string;
+  
+  // Individual specific fields
+  gender?: string;
+  nrcNumber?: string;
+  professionalQualifications?: string;
+  currentEmployer?: string;
+  employerAddress?: string;
+  dutyStation?: string;
+  areasOfSpecialization?: string;
+  supervisorName?: string;
+  supervisorPosition?: string;
+  supervisorPhone?: string;
+  supervisorLandline?: string;
+  supervisorEmail?: string;
+  employmentStatus?: 'employed' | 'freelance';
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  supervisorVerificationStatus?: 'pending' | 'verified';
+  
+  // Institutional specific fields
+  dateOfEstablishment?: string;
+  location?: string;
+  areaOfCoverage?: string;
+  languagesUsed?: string;
+  ownership?: string;
+  organizationType?: string;
+  postalAddress?: string;
+  landline?: string;
+  fax?: string;
+  contactPerson?: string;
+  contactPersonPosition?: string;
+  registrationNumber?: string;
+  website?: string;
+  socialMediaHandles?: string;
+  secondaryContactName?: string;
+  secondaryContactPhone?: string;
+  secondaryContactEmail?: string;
+  mediaPlatformType?: string;
+  numberOfStaff?: number;
+}
+
+export interface Document {
+  id: string;
+  userId: string;
+  type: DocumentType;
+  name: string;
+  fileName: string;
+  fileSize: number;
+  fileSizeFormatted: string;
+  mimeType: string;
+  url: string;
+  status: DocumentStatus;
+  uploadedAt: string;
+  verifiedAt?: string;
+  verifiedBy?: string;
+  rejectionReason?: string;
+  expiresAt?: string;
+}
+
+export interface MembershipLifecycle {
+  id: string;
+  userId: string;
+  event: LifecycleEvent;
+  previousStatus?: MembershipStatus;
+  newStatus: MembershipStatus;
+  previousTier?: MembershipTier;
+  newTier?: MembershipTier;
+  reason?: string;
+  performedBy: string;
+  performedByRole: UserRole;
+  performedAt: string;
+  metadata?: Record<string, JsonValue>;
+}
+
+export interface MembershipCategoryConfig {
+  category: MembershipCategory;
+  name: string;
+  description: string;
+  requirements: string[];
+  benefits: string[];
+  availableTiers: MembershipTier[];
+  requiresDocuments: boolean;
+  requiredDocuments: DocumentType[];
+  approvalRequired: boolean;
+}
+
+export interface Subscription {
+  id: string;
+  userId: string;
+  tier: MembershipTier;
+  status: 'active' | 'cancelled' | 'past_due' | 'trial';
+  startDate: string;
+  endDate: string;
+  autoRenew: boolean;
+  amount: number;
+  currency: string;
+}
+
+export interface Payment {
+  id: string;
+  userId: string;
+  subscriptionId?: string | null;
+  amount: number;
+  currency: string;
+  status: 'pending' | 'completed' | 'failed' | 'refunded';
+  paymentMethod: string;
+  transactionId?: string;
+  createdAt: string;
+  description: string;
+}
+
+export interface MobileMoneyCollectionRequest {
+  userId: string;
+  amount: number;
+  accountNumber: string;
+  narration?: string;
+  currency?: string;
+  email?: string;
+  callbackUrl?: string;
+  subscriptionId?: string;
+  tier?: string;
+  billingPeriod?: string;
+}
+
+export interface MobileMoneyProviderResponse {
+  referenceId: string;
+  currency: string;
+  amount: number;
+  accountNumber: string;
+  status: string;
+  paymentType?: string;
+  type?: string;
+  identifier?: string;
+  externalId?: string;
+  message?: string;
+}
+
+export interface MobileMoneyCollectionResult {
+  payment: Payment;
+  provider: MobileMoneyProviderResponse;
+}
+
+export interface InstitutionEligibility {
+  eligible: boolean;
+  reason: string;
+}
+
+export interface Notification {
+  id: string;
+  userId: string;
+  type: 'payment' | 'renewal' | 'event' | 'system' | 'welcome' | 'approval' | 'rejection';
+  title: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface MemberStats {
+  totalMembers: number;
+  activeMembers: number;
+  pendingMembers: number;
+  expiredMembers: number;
+  expiringSoon: number;
+  byStatus: Record<MembershipStatus, number>;
+  newMembersThisMonth: number;
+  revenueThisMonth: number;
+  revenueThisYear: number;
+  pendingApprovals: number;
+  byCategory: Record<MembershipCategory, number>;
+  byTier: Record<MembershipTier, number>;
+  byProvince: ProvinceBreakdown[];
+  approvedTotal: number;
+}
+
+/** Approved members per province, with the district breakdown inside. */
+export interface ProvinceBreakdown {
+  province: string;
+  total: number;
+  districts: { district: string; total: number }[];
+}
+
+export interface AnalyticsRecentActivity {
+  id: string;
+  type:
+    | 'member_registration'
+    | 'payment_completed'
+    | 'payment_failed'
+    | 'application_submitted'
+    | 'application_review'
+    | 'application_approved'
+    | 'application_rejected';
+  title: string;
+  description: string;
+  timestamp: string;
+}
+
+export interface MembershipTierConfig {
+  tier: MembershipTier;
+  name: string;
+  price: number;
+  currency: string;
+  billingPeriod: 'monthly' | 'yearly';
+  features: string[];
+  maxMembers?: number;
+}
+
+export type BackupType = 'full' | 'incremental' | 'differential';
+export type BackupStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+export type BackupFrequency = 'hourly' | 'daily' | 'weekly' | 'monthly';
+
+export interface BackupConfig {
+  id: string;
+  name: string;
+  type: BackupType;
+  frequency: BackupFrequency;
+  retentionDays: number;
+  enabled: boolean;
+  lastRun?: string;
+  nextRun?: string;
+  storageLocation: string;
+  compressionEnabled: boolean;
+  encryptionEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Backup {
+  id: string;
+  configId: string;
+  configName: string;
+  type: BackupType;
+  status: BackupStatus;
+  size: number;
+  sizeFormatted: string;
+  duration: number;
+  createdAt: string;
+  completedAt?: string;
+  storageLocation: string;
+  compressed: boolean;
+  encrypted: boolean;
+  createdBy: string;
+  errorMessage?: string;
+}
+
+export interface RestorePoint {
+  id: string;
+  backupId: string;
+  name: string;
+  createdAt: string;
+  size: number;
+  sizeFormatted: string;
+  type: BackupType;
+  status: 'available' | 'expired' | 'corrupted';
+}
+
+export interface DisasterRecoveryPlan {
+  id: string;
+  name: string;
+  description: string;
+  rto: number;
+  rpo: number;
+  enabled: boolean;
+  lastTested?: string;
+  nextTest?: string;
+  testStatus: 'passed' | 'failed' | 'pending';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MetricType = 'cpu' | 'memory' | 'disk' | 'network' | 'response_time' | 'error_rate' | 'throughput';
+export type AlertSeverity = 'info' | 'warning' | 'critical';
+export type SystemStatus = 'healthy' | 'degraded' | 'down';
+
+export interface SystemMetric {
+  id: string;
+  type: MetricType;
+  name: string;
+  value: number;
+  unit: string;
+  timestamp: string;
+  threshold?: {
+    warning: number;
+    critical: number;
+  };
+}
+
+export interface SystemHealth {
+  status: SystemStatus;
+  uptime: number;
+  lastCheck: string;
+  services: ServiceHealth[];
+  metrics: {
+    cpu: number;
+    memory: number;
+    disk: number;
+    network: number;
+  };
+}
+
+export interface ServiceHealth {
+  name: string;
+  status: 'running' | 'stopped' | 'degraded';
+  uptime: number;
+  lastRestart?: string;
+  cpuUsage: number;
+  memoryUsage: number;
+}
+
+export interface PerformanceAlert {
+  id: string;
+  type: MetricType;
+  severity: AlertSeverity;
+  message: string;
+  value: number;
+  threshold: number;
+  timestamp: string;
+  acknowledged: boolean;
+  resolvedAt?: string;
+}
+
+export interface PerformanceReport {
+  id: string;
+  name: string;
+  period: {
+    start: string;
+    end: string;
+  };
+  metrics: {
+    avgResponseTime: number;
+    maxResponseTime: number;
+    minResponseTime: number;
+    errorRate: number;
+    throughput: number;
+    availability: number;
+  };
+  generatedAt: string;
+}
+
+export type AuditAction =
+  | 'user.login'
+  | 'user.logout'
+  | 'user.register'
+  | 'user.profile.update'
+  | 'user.password.change'
+  | 'user.email.update'
+  | 'member.create'
+  | 'member.update'
+  | 'member.delete'
+  | 'member.approve'
+  | 'member.reject'
+  | 'member.suspend'
+  | 'member.reactivate'
+  | 'subscription.create'
+  | 'subscription.update'
+  | 'subscription.cancel'
+  | 'subscription.upgrade'
+  | 'subscription.downgrade'
+  | 'payment.processed'
+  | 'payment.failed'
+  | 'payment.refunded'
+  | 'backup.created'
+  | 'backup.deleted'
+  | 'backup.restored'
+  | 'system.config.update'
+  | 'system.monitoring.start'
+  | 'system.monitoring.stop'
+  | 'permission.granted'
+  | 'permission.revoked'
+  | 'role.assigned'
+  | 'role.changed'
+  | 'audit.log.export'
+  | 'audit.log.view'
+  | 'audit.log.delete'
+  | 'payment.initiate';
+
+export type AuditCategory = 'user' | 'member' | 'subscription' | 'system' | 'permission' | 'audit' | 'auth' | 'payment';
+
+export interface AuditLog {
+  id: string;
+  action: AuditAction;
+  category: AuditCategory;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  targetId?: string;
+  targetType?: string;
+  targetName?: string;
+  description: string;
+  ipAddress?: string;
+  userAgent?: string;
+  metadata?: Record<string, JsonValue>;
+  timestamp: string;
+  severity: 'info' | 'warning' | 'error' | 'critical';
+}
+
+export interface AuditLogFilter {
+  userId?: string;
+  action?: AuditAction;
+  category?: AuditCategory;
+  startDate?: string;
+  endDate?: string;
+  severity?: string;
+  search?: string;
+}
+
+export interface ActivitySummary {
+  totalActions: number;
+  uniqueUsers: number;
+  actionsByCategory: Record<AuditCategory, number>;
+  actionsByAction: Record<AuditAction, number>;
+  topUsers: Array<{
+    userId: string;
+    userName: string;
+    actionCount: number;
+  }>;
+  period: {
+    start: string;
+    end: string;
+  };
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  content: string;
+  target: 'all' | 'individual' | 'institutional' | 'custom';
+  createdAt: string;
+  updatedAt: string;
+  senderId?: string;
+  sender?: {
+    firstName: string;
+    lastName: string;
+    avatar?: string;
+  };
+}

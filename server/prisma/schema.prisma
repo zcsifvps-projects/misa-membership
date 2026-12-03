@@ -1,0 +1,395 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "darwin-arm64"]
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model document {
+  id                String    @id
+  userId            String?
+  applicationId     String?
+  type              String
+  name              String
+  fileName          String
+  fileSize          Int
+  fileSizeFormatted String
+  mimeType          String
+  url               String    @db.Text
+  status            String    @default("pending")
+  uploadedAt        DateTime  @default(now())
+  verifiedAt        DateTime?
+  verifiedBy        String?
+  rejectionReason   String?   @db.Text
+  expiresAt         DateTime?
+  
+  user              user?      @relation(fields: [userId], references: [id])
+  application       registrationapplication? @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationId], map: "Document_applicationId_fkey")
+  @@index([userId], map: "Document_userId_fkey")
+}
+
+model payment {
+  id             String    @id
+  userId         String
+  subscriptionId String?
+  amount         Float
+  currency       String    @default("ZMW")
+  status         String    @default("completed")
+  paymentMethod  String
+  transactionId  String?
+  description    String
+  createdAt      DateTime  @default(now())
+  billingPeriod  String?
+  tier           String?
+
+  user           user      @relation(fields: [userId], references: [id])
+  subscription   subscription? @relation(fields: [subscriptionId], references: [id])
+
+  @@index([subscriptionId], map: "Payment_subscriptionId_fkey")
+  @@index([userId], map: "Payment_userId_fkey")
+}
+
+model registrationapplication {
+  id                           String    @id
+  userId                       String?
+  firstName                    String
+  lastName                     String
+  email                        String
+  phone                        String?
+  dateOfBirth                  DateTime?
+  address                      String?
+  city                         String?
+  province                     String?
+  district                     String?
+  country                      String?
+  postalCode                   String?
+  organization                 String?
+  jobTitle                     String?
+  membershipCategory           String
+  membershipTier               String
+  status                       String    @default("submitted")
+  submittedAt                  DateTime  @default(now())
+  reviewedAt                   DateTime?
+  reviewedBy                   String?
+  approvedAt                   DateTime?
+  approvedBy                   String?
+  rejectedAt                   DateTime?
+  rejectedBy                   String?
+  rejectionReason              String?   @db.Text
+  notes                        String?   @db.Text
+  applicationType              String
+  membershipYear               String?
+  preferredCommunication       String?
+  consentDataProcessing        Boolean?
+  consentCommunication         Boolean?
+  paymentMethod                String?
+  paymentReference             String?
+  paymentAmount                Float?
+  paymentDate                  DateTime?
+  paymentVerificationStatus    String?
+  reviewerName                 String?
+  reviewDate                   DateTime?
+  previousMemberNumber         String?
+  gender                       String?
+  nrcNumber                    String?
+  professionalQualifications   String?   @db.Text
+  currentEmployer              String?
+  employerAddress              String?
+  dutyStation                  String?
+  areasOfSpecialization        String?   @db.Text
+  supervisorName               String?
+  supervisorPosition           String?
+  supervisorPhone              String?
+  supervisorLandline           String?
+  supervisorEmail              String?
+  employmentStatus             String?
+  emergencyContactName         String?
+  emergencyContactPhone        String?
+  supervisorVerificationStatus String?
+  dateOfEstablishment          DateTime?
+  location                     String?
+  areaOfCoverage               String?
+  languagesUsed                String?
+  ownership                    String?
+  organizationType             String?
+  postalAddress                String?   @db.Text
+  landline                     String?
+  fax                          String?
+  contactPerson                String?
+  contactPersonPosition        String?
+  registrationNumber           String?
+  website                      String?
+  socialMediaHandles           String?   @db.Text
+  secondaryContactName         String?
+  secondaryContactPhone        String?
+  secondaryContactEmail        String?
+  mediaPlatformType            String?
+  numberOfStaff                Int?
+  
+  user                         user?     @relation(fields: [userId], references: [id])
+  documents                    document[]
+
+  @@index([userId], map: "RegistrationApplication_userId_fkey")
+}
+
+model subscription {
+  id        String   @id
+  userId    String
+  tier      String
+  status    String   @default("active")
+  startDate DateTime @default(now())
+  endDate   DateTime
+  autoRenew Boolean  @default(true)
+  amount    Float
+  currency  String   @default("ZMW")
+  createdAt DateTime @default(now())
+  updatedAt DateTime
+
+  user      user     @relation(fields: [userId], references: [id])
+  payments  payment[]
+
+  @@index([userId], map: "Subscription_userId_fkey")
+}
+
+model user {
+  id                           String    @id
+  email                        String    @unique(map: "User_email_key")
+  password                     String?   // Hashed password for authentication
+  firstName                    String
+  lastName                     String
+  role                         String    @default("member")
+  membershipStatus             String    @default("pending")
+  membershipTier               String
+  memberNumber                 String?   @unique
+  resetToken                   String?
+  resetTokenExpiry             DateTime?
+  isAssociate                  Boolean   @default(false)
+  membershipCategory           String?
+  avatar                       String?
+  phone                        String?
+  address                      String?
+  city                         String?
+  province                     String?
+  district                     String?
+  country                      String?
+  postalCode                   String?
+  dateOfBirth                  DateTime?
+  organization                 String?
+  jobTitle                     String?
+  bio                          String?   @db.Text
+  createdAt                    DateTime  @default(now())
+  updatedAt                    DateTime  @updatedAt
+  lastLogin                    DateTime?
+  registrationStatus           String?
+  registrationDate             DateTime?
+  approvalDate                 DateTime?
+  approvedBy                   String?
+  rejectionReason              String?   @db.Text
+  applicationType              String?
+  membershipYear               String?
+  preferredCommunication       String?
+  consentDataProcessing        Boolean?
+  consentCommunication         Boolean?
+  paymentMethod                String?
+  paymentReference             String?
+  paymentAmount                Float?
+  paymentDate                  DateTime?
+  paymentVerificationStatus    String?
+  reviewerName                 String?
+  reviewDate                   DateTime?
+  previousMemberNumber         String?
+  gender                       String?
+  nrcNumber                    String?
+  professionalQualifications   String?   @db.Text
+  currentEmployer              String?
+  employerAddress              String?
+  dutyStation                  String?
+  areasOfSpecialization        String?   @db.Text
+  supervisorName               String?
+  supervisorPosition           String?
+  supervisorPhone              String?
+  supervisorLandline           String?
+  supervisorEmail              String?
+  employmentStatus             String?
+  emergencyContactName         String?
+  emergencyContactPhone        String?
+  supervisorVerificationStatus String?
+  dateOfEstablishment          DateTime?
+  location                     String?
+  areaOfCoverage               String?
+  languagesUsed                String?
+  ownership                    String?
+  organizationType             String?
+  postalAddress                String?   @db.Text
+  landline                     String?
+  fax                          String?
+  contactPerson                String?
+  contactPersonPosition        String?
+  registrationNumber           String?
+  website                      String?
+  socialMediaHandles           String?   @db.Text
+  secondaryContactName         String?
+  secondaryContactPhone        String?
+  secondaryContactEmail        String?
+  mediaPlatformType            String?
+  numberOfStaff                Int?
+  
+  subscriptions                subscription[]
+  payments                     payment[]
+  applications                 registrationapplication[]
+  documents                    document[]
+  announcementsSent            announcement[]            @relation("announcements_sent")
+  announcementsReceived        announcementrecipient[]
+  auditLogs                    auditlog[]
+}
+
+model announcement {
+  id        String   @id
+  title     String
+  content   String   @db.Text
+  target    String   @default("all") // all, individual, institutional, custom
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  senderId  String?
+  
+  sender    user?    @relation("announcements_sent", fields: [senderId], references: [id])
+  recipients announcementrecipient[]
+
+  @@index([senderId], map: "Announcement_senderId_fkey")
+}
+
+model announcementrecipient {
+  id             String       @id
+  announcementId String
+  userId         String
+  read           Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+
+  announcement   announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  user           user         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([announcementId], map: "AnnouncementRecipient_announcementId_fkey")
+  @@index([userId], map: "AnnouncementRecipient_userId_fkey")
+}
+
+model backupconfig {
+  id                 String   @id
+  name               String
+  type               String
+  frequency          String
+  retentionDays      Int
+  enabled            Boolean  @default(true)
+  lastRun            DateTime?
+  nextRun            DateTime?
+  storageLocation    String
+  compressionEnabled Boolean  @default(true)
+  encryptionEnabled  Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  backups            backup[]
+}
+
+model backup {
+  id              String   @id
+  configId        String
+  configName      String
+  type            String
+  status          String   @default("pending")
+  size            Int      @default(0)
+  sizeFormatted   String   @default("0 MB")
+  duration        Int      @default(0)
+  createdAt       DateTime @default(now())
+  completedAt     DateTime?
+  storageLocation String
+  compressed      Boolean  @default(true)
+  encrypted       Boolean  @default(true)
+  createdBy       String   @default("system")
+  errorMessage    String?  @db.Text
+
+  config          backupconfig @relation(fields: [configId], references: [id])
+  restorePoints   restorepoint[]
+
+  @@index([configId], map: "Backup_configId_fkey")
+  @@index([createdAt], map: "Backup_createdAt_idx")
+}
+
+model restorepoint {
+  id            String   @id
+  backupId      String
+  name          String
+  createdAt     DateTime @default(now())
+  size          Int      @default(0)
+  sizeFormatted String   @default("0 MB")
+  type          String
+  status        String   @default("available")
+
+  backup        backup   @relation(fields: [backupId], references: [id])
+
+  @@index([backupId], map: "RestorePoint_backupId_fkey")
+  @@index([createdAt], map: "RestorePoint_createdAt_idx")
+}
+
+model disasterrecoveryplan {
+  id          String   @id
+  name        String
+  description String   @db.Text
+  rto         Int
+  rpo         Int
+  enabled     Boolean  @default(true)
+  lastTested  DateTime?
+  nextTest    DateTime?
+  testStatus  String   @default("pending")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model auditlog {
+  id          String   @id
+  action      String
+  category    String
+  userId      String?
+  userName    String
+  userEmail   String
+  userRole    String
+  targetId    String?
+  targetType  String?
+  targetName  String?
+  description String   @db.Text
+  ipAddress   String?
+  userAgent   String?  @db.Text
+  metadata    Json?
+  timestamp   DateTime @default(now())
+  severity    String   @default("info")
+
+  user        user?    @relation(fields: [userId], references: [id])
+
+  @@index([userId], map: "AuditLog_userId_fkey")
+  @@index([timestamp], map: "AuditLog_timestamp_idx")
+}
+
+model membershipconfig {
+  id            String   @id
+  tier          String   @unique
+  name          String
+  price         Float
+  currency      String   @default("ZMW")
+  billingPeriod String   @default("yearly")
+  features      String   @db.Text
+  isActive      Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+  updatedBy     String?
+}
+
+model systemconfig {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+}

@@ -1,0 +1,3504 @@
+import express from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { PrismaClient } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
+import https from 'https';
+import { v4 as uuidv4 } from 'uuid';
+import path from 'path';
+import fs from 'fs';
+import { execFile } from 'child_process';
+import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapCollectionStatus, type PrimePayCallbackPayload } from './primePayIntegration';
+import { MEMBERSHIP_FEES } from './membershipFees';
+import crypto from 'crypto';
+import { sendEmail } from './mailer';
+import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail } from './emailTemplates';
+import rateLimit from 'express-rate-limit';
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+const app = express();
+// Trust exactly one proxy hop (nginx) so express-rate-limit reads the real client IP
+// from X-Forwarded-For without allowing clients to spoof it.
+app.set('trust proxy', 1);
+const prisma = new PrismaClient();
+const PORT = process.env.PORT || 3001;
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  console.error('FATAL: JWT_SECRET is not set in environment. Refusing to start.');
+  process.exit(1);
+}
+const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:5173';
+const PRIMEPAY_API_KEY = process.env.PRIMEPAY_API_KEY || '';
+const PRIMEPAY_CALLBACK_USERNAME = process.env.PRIMEPAY_CALLBACK_USERNAME || '';
+const PRIMEPAY_CALLBACK_PASSWORD = process.env.PRIMEPAY_CALLBACK_PASSWORD || '';
+
+app.use(cors());
+app.use(express.json());
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: 'Too many login attempts. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const paymentLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  message: { error: 'Too many payment requests. Please wait a moment.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Authentication middleware
+const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+
+  if (!token) {
+    res.status(401).json({ error: 'Access token required' });
+    return;
+  }
+
+  jwt.verify(token, JWT_SECRET, (err: jwt.VerifyErrors | null, user: jwt.JwtPayload | string | undefined) => {
+    if (err) {
+      res.status(403).json({ error: 'Invalid or expired token' });
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (req as any).user = user;
+    next();
+  });
+};
+
+const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+  authenticateToken(req, res, () => {
+    if ((req as any).user?.role !== 'admin') {
+      res.status(403).json({ error: 'Admin access required' });
+      return;
+    }
+    next();
+  });
+};
+
+
+// Authentication routes
+// Forgot password — generates a reset token and emails a reset link.
+// Always returns success (does not reveal whether the email exists).
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body as { email?: string };
+    if (!email) return res.status(400).json({ error: 'Email is required' });
+    const user = await prisma.user.findUnique({ where: { email: String(email).toLowerCase().trim() } });
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+      await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: expiry } });
+      const resetUrl = `${APP_BASE_URL}/reset-password?token=${token}`;
+      const e = passwordResetEmail(`${user.firstName} ${user.lastName}`, resetUrl);
+      sendEmail(user.email, e.subject, e.html).catch(() => {});
+    }
+    // Always success — don't leak which emails exist.
+    res.json({ success: true, message: 'If an account exists for that email, a reset link has been sent.' });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Reset password — validates the token + expiry, sets the new password.
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { token, password } = req.body as { token?: string; password?: string };
+    if (!token || !password) return res.status(400).json({ error: 'Token and new password are required' });
+    if (String(password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    const user = await prisma.user.findFirst({
+      where: { resetToken: String(token), resetTokenExpiry: { gt: new Date() } },
+    });
+    if (!user) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
+    const hashed = await bcrypt.hash(String(password), 10);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { password: hashed, resetToken: null, resetTokenExpiry: null },
+    });
+    res.json({ success: true, message: 'Your password has been reset. You can now log in.' });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const {
+      email,
+      password,
+      firstName,
+      lastName,
+      role = 'member',
+      membershipTier = null,
+      membershipCategory = 'individual'
+    } = req.body;
+
+    if (!email || !password || !firstName || !lastName) {
+      return res.status(400).json({ error: 'Email, password, firstName, and lastName are required' });
+    }
+
+    // Check if user already exists
+    const existingUser = await prisma.user.findUnique({ where: { email } });
+    if (existingUser) {
+      return res.status(409).json({ error: 'User with this email already exists' });
+    }
+
+    // Hash password
+    const saltRounds = 10;
+    const hashedPassword = await bcrypt.hash(password, saltRounds);
+
+    // Create user
+    const user = await prisma.user.create({
+      data: {
+        id: uuidv4(),
+        email,
+        password: hashedPassword,
+        firstName,
+        lastName,
+        role,
+        membershipTier,
+        membershipCategory,
+        membershipStatus: 'pending',
+        registrationStatus: 'draft'
+      },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        membershipStatus: true,
+        membershipTier: true,
+        memberNumber: true,
+        isAssociate: true,
+        membershipCategory: true,
+        createdAt: true
+      }
+    });
+
+    // Log registration
+    await logAction({
+      action: 'user.register',
+      category: 'auth',
+      userId: user.id,
+      userName: `${user.firstName} ${user.lastName}`,
+      userEmail: user.email,
+      userRole: user.role,
+      targetId: user.id,
+      targetType: 'user',
+      targetName: `${user.firstName} ${user.lastName}`,
+      description: `User registered with ${user.membershipCategory} ${user.membershipTier} membership`,
+      severity: 'info'
+    });
+
+    const token = jwt.sign(
+      { id: user.id, email: user.email, role: user.role, membershipStatus: user.membershipStatus },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    // Welcome email (non-blocking; skipped gracefully if SMTP not configured)
+    { const w = welcomeEmail(user.firstName); sendEmail(user.email, w.subject, w.html).catch(() => {}); }
+    res.status(201).json({ user: { ...user, registrationStatus: 'draft' }, token });
+  } catch (err) {
+    console.error('Registration error:', err);
+    res.status(500).json({ error: 'Registration failed' });
+  }
+});
+
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+
+    // Find user
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user || !user.password) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    // Check password
+    const isValidPassword = await bcrypt.compare(password, user.password);
+    if (!isValidPassword) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    // Update last login
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { lastLogin: new Date() }
+    });
+
+    // Generate JWT token
+    const token = jwt.sign(
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        membershipStatus: user.membershipStatus
+      },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    // Log login
+    await logAction({
+      action: 'user.login',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'auth',
+      userId: user.id,
+      userName: `${user.firstName} ${user.lastName}`,
+      userEmail: user.email,
+      userRole: user.role,
+      description: 'User logged in successfully',
+      severity: 'info'
+    });
+
+    res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        role: user.role,
+        membershipStatus: user.membershipStatus,
+        membershipTier: user.membershipTier,
+        memberNumber: user.memberNumber,
+        isAssociate: user.isAssociate,
+        membershipCategory: user.membershipCategory,
+        registrationStatus: user.registrationStatus,
+        phone: user.phone,
+        organization: user.organization,
+        jobTitle: user.jobTitle,
+        avatar: user.avatar,
+        lastLogin: user.lastLogin
+      },
+      token
+    });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+app.post('/api/auth/logout', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const user = (req as any).user as jwt.JwtPayload;
+    
+    // Log logout
+    const dbUser = await prisma.user.findUnique({ where: { id: user.id as string }, select: { firstName: true, lastName: true } });
+    const logoutUserName = dbUser ? `${dbUser.firstName} ${dbUser.lastName}` : (user.email as string);
+    await logAction({
+      action: 'user.logout',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'auth',
+      userId: user.id as string,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      userName: logoutUserName,
+      userEmail: user.email as string,
+      userRole: user.role as string,
+      description: 'User logged out',
+      severity: 'info'
+    });
+
+    res.json({ message: 'Logged out successfully' });
+  } catch (err) {
+    res.status(500).json({ error: 'Logout failed' });
+  }
+});
+
+app.get('/api/auth/me', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const user = (req as any).user as jwt.JwtPayload;
+    
+    const userData = await prisma.user.findUnique({
+      where: { id: user.id as string },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        membershipStatus: true,
+        membershipTier: true,
+        memberNumber: true,
+        isAssociate: true,
+        membershipCategory: true,
+        avatar: true,
+        phone: true,
+        address: true,
+        city: true,
+        country: true,
+        postalCode: true,
+        dateOfBirth: true,
+        organization: true,
+        jobTitle: true,
+        bio: true,
+        createdAt: true,
+        updatedAt: true,
+        lastLogin: true,
+        registrationStatus: true,
+        registrationDate: true,
+        approvalDate: true,
+        approvedBy: true
+      }
+    });
+
+    if (!userData) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json({ user: userData });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to get user data' });
+  }
+});
+
+interface LipilaCollectionResponse {
+  referenceId?: string;
+  currency: string;
+  amount: number;
+  accountNumber: string;
+  status: string;
+  paymentType?: string;
+  type?: string;
+  identifier?: string;
+  externalId?: string;
+  message?: string;
+  ipAddress?: string;
+  cardRedirectionUrl?: string | null;
+  createdAt?: string;
+}
+
+const mapLipilaStatusToPaymentStatus = (status: string): 'pending' | 'completed' | 'failed' => {
+  const normalized = status.toLowerCase();
+
+  if (normalized.includes('success')) return 'completed';
+  if (normalized.includes('fail')) return 'failed';
+
+  return 'pending';
+};
+
+const getActiveUnexpiredSubscription = async (userId: string) => {
+  return prisma.subscription.findFirst({
+    where: {
+      userId: String(userId),
+      status: 'active',
+      endDate: { gt: new Date() }
+    },
+    orderBy: { endDate: 'desc' }
+  });
+};
+
+const formatFileSize = (bytes: number) => {
+  if (bytes === 0) return '0 Bytes';
+  const k = 1024;
+  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${Number.parseFloat((bytes / k ** i).toFixed(2))} ${sizes[i]}`;
+};
+
+const computeNextRun = (frequency: string, from = new Date()) => {
+  const next = new Date(from);
+  const normalized = (frequency || '').toLowerCase();
+  if (normalized === 'hourly') next.setHours(next.getHours() + 1);
+  else if (normalized === 'daily') next.setDate(next.getDate() + 1);
+  else if (normalized === 'weekly') next.setDate(next.getDate() + 7);
+  else if (normalized === 'monthly') next.setMonth(next.getMonth() + 1);
+  else next.setDate(next.getDate() + 1);
+  return next;
+};
+
+let backupBootstrapPromise: Promise<void> | null = null;
+const ensureBackupDefaults = async () => {
+  if (backupBootstrapPromise) {
+    await backupBootstrapPromise;
+    return;
+  }
+
+  backupBootstrapPromise = (async () => {
+    const configCount = await prisma.backupconfig.count();
+    if (configCount === 0) {
+      const now = new Date();
+      const defaults = [
+        {
+          name: 'Daily Full Backup',
+          type: 'full',
+          frequency: 'daily',
+          retentionDays: 30,
+          storageLocation: 's3://backups/misa-zambia/daily',
+          compressionEnabled: true,
+          encryptionEnabled: true
+        },
+        {
+          name: 'Hourly Incremental Backup',
+          type: 'incremental',
+          frequency: 'hourly',
+          retentionDays: 7,
+          storageLocation: 's3://backups/misa-zambia/hourly',
+          compressionEnabled: true,
+          encryptionEnabled: true
+        },
+        {
+          name: 'Weekly Full Backup',
+          type: 'full',
+          frequency: 'weekly',
+          retentionDays: 90,
+          storageLocation: 's3://backups/misa-zambia/weekly',
+          compressionEnabled: true,
+          encryptionEnabled: true
+        }
+      ];
+
+      for (const config of defaults) {
+        await prisma.backupconfig.create({
+          data: {
+            id: uuidv4(),
+            ...config,
+            nextRun: computeNextRun(config.frequency, now)
+          }
+        });
+      }
+    }
+
+    const drPlanCount = await prisma.disasterrecoveryplan.count();
+    if (drPlanCount === 0) {
+      await prisma.disasterrecoveryplan.create({
+        data: {
+          id: uuidv4(),
+          name: 'Primary DR Plan',
+          description: 'Primary disaster recovery plan for system restoration',
+          rto: 240,
+          rpo: 60,
+          enabled: true,
+          testStatus: 'pending',
+          nextTest: computeNextRun('monthly')
+        }
+      });
+    }
+  })();
+
+  await backupBootstrapPromise;
+};
+
+const syncMembershipAccessState = async (userId: string) => {
+  const now = new Date();
+  const activeSubscription = await getActiveUnexpiredSubscription(userId);
+
+  if (activeSubscription) {
+    await prisma.user.updateMany({
+      where: { id: userId, membershipStatus: { not: 'active' } },
+      data: { membershipStatus: 'active' }
+    });
+    return { activeSubscription };
+  }
+
+  await prisma.subscription.updateMany({
+    where: {
+      userId,
+      status: 'active',
+      endDate: { lte: now }
+    },
+    data: { status: 'cancelled' }
+  });
+
+  await prisma.document.updateMany({
+    where: {
+      userId,
+      type: 'certificate',
+      status: { not: 'expired' },
+      expiresAt: { lte: now }
+    },
+    data: { status: 'expired' }
+  });
+
+  const hadSubscription = await prisma.subscription.count({ where: { userId } });
+  if (hadSubscription > 0) {
+    await prisma.user.updateMany({
+      where: { id: userId, membershipStatus: { not: 'expired' } },
+      data: { membershipStatus: 'expired' }
+    });
+  }
+
+  return { activeSubscription: null };
+};
+
+const upsertMembershipCertificate = async (userId: string, validUntil: Date) => {
+  const member = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { firstName: true, lastName: true }
+  });
+
+  if (!member) return null;
+
+  const fullName = `${member.firstName || ''} ${member.lastName || ''}`.trim() || 'Member';
+  const fileSize = 512 * 1024;
+  const certificatePayload = {
+    userId,
+    type: 'certificate',
+    name: `${fullName} Membership Certificate`,
+    fileName: `certificate_${userId}.pdf`,
+    fileSize,
+    fileSizeFormatted: formatFileSize(fileSize),
+    mimeType: 'application/pdf',
+    url: `/uploads/certificates/cert_${userId}.pdf`,
+    status: 'verified',
+    verifiedAt: new Date(),
+    verifiedBy: 'system',
+    expiresAt: validUntil
+  };
+
+  const existingCertificate = await prisma.document.findFirst({
+    where: { userId, type: 'certificate' },
+    orderBy: { uploadedAt: 'desc' }
+  });
+
+  if (existingCertificate) {
+    return prisma.document.update({
+      where: { id: existingCertificate.id },
+      data: certificatePayload
+    });
+  }
+
+  return prisma.document.create({
+    data: {
+      id: uuidv4(),
+      uploadedAt: new Date(),
+      ...certificatePayload
+    }
+  });
+};
+
+const checkInstitutionUpgradeEligibility = async (userId: string) => {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true, role: true, membershipCategory: true }
+  });
+
+  if (!user) {
+    return { eligible: false, reason: 'User not found' };
+  }
+
+  if (user.role === 'admin') {
+    return { eligible: true, reason: 'Admin override' };
+  }
+
+  if (user.membershipCategory === 'institutional') {
+    return { eligible: true, reason: 'Already institutional member' };
+  }
+
+  const app = await prisma.registrationapplication.findFirst({
+    where: {
+      OR: [{ userId }, { email: user.email }],
+      membershipCategory: 'institutional',
+      status: 'approved'
+    },
+    orderBy: { submittedAt: 'desc' },
+    include: { documents: true }
+  });
+
+  if (!app) {
+    return {
+      eligible: false,
+      reason: 'No approved institutional application found'
+    };
+  }
+
+  const hasOrganizationProof = app.documents.some(
+    (d) => d.type === 'organization_proof' && d.status === 'verified'
+  );
+  const hasPaymentProof = app.documents.some(
+    (d) => d.type === 'payment_proof' && d.status === 'verified'
+  );
+
+  if (!hasOrganizationProof || !hasPaymentProof) {
+    return {
+      eligible: false,
+      reason: 'Institutional KYC is incomplete (verified organization proof and payment proof required)'
+    };
+  }
+
+  return { eligible: true, reason: 'Institutional KYC verified' };
+};
+
+type TierAllowedResult =
+  | { allowed: true }
+  | { allowed: false; status: number; error: string };
+
+const getTierFeeFromDb = async (tier: string): Promise<{ price: number; name: string; currency: string; billingPeriod: string } | null> => {
+  const row = await (prisma as any).membershipconfig.findUnique({ where: { tier: tier.toLowerCase() } });
+  if (!row || row.isActive === false) return null;
+  return { price: Number(row.price), name: row.name, currency: row.currency || 'ZMW', billingPeriod: row.billingPeriod || 'yearly' };
+};
+
+const assertTierAllowedForUser = async (userId: string, tier: string): Promise<TierAllowedResult> => {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, membershipCategory: true, registrationStatus: true }
+  });
+
+  if (!user) {
+    return { allowed: false, status: 404, error: 'User not found' } satisfies TierAllowedResult;
+  }
+
+  if (user.role === 'admin') {
+    return { allowed: true } satisfies TierAllowedResult;
+  }
+
+  // Strictly gate based on KYC approval
+  if (user.registrationStatus !== 'approved') {
+    return { 
+      allowed: false, 
+      status: 403, 
+      error: 'KYC registration not approved. Please wait for administrator approval before subscribing.' 
+    } satisfies TierAllowedResult;
+  }
+
+  if (user.membershipCategory === 'institutional' && tier !== 'institutional') {
+    return {
+      allowed: false,
+      status: 400,
+      error: 'Institutional members can only subscribe to institutional tier'
+    } satisfies TierAllowedResult;
+  }
+
+  if ((user.membershipCategory === 'individual' || !user.membershipCategory) && tier === 'institutional') {
+    const eligibility = await checkInstitutionUpgradeEligibility(userId);
+    if (!eligibility.eligible) {
+      return {
+        allowed: false,
+        status: 400,
+        error: eligibility.reason
+      } satisfies TierAllowedResult;
+    }
+  }
+
+  // Individuals must pay for EXACTLY their assigned tier.
+  // Tiers reflect experience and are assigned by MISA; upgrades are admin-only.
+  if (
+    (user.membershipCategory === 'individual' || !user.membershipCategory) &&
+    tier !== 'institutional'
+  ) {
+    const assigned = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { membershipTier: true },
+    });
+    const assignedTier = (assigned?.membershipTier || '').toLowerCase();
+    if (!assignedTier) {
+      return {
+        allowed: false,
+        status: 400,
+        error: 'No membership tier has been assigned to your account yet. Please contact MISA.',
+      } satisfies TierAllowedResult;
+    }
+    if (assignedTier !== tier.toLowerCase()) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `You are assigned the ${assignedTier} tier and can only pay for that tier. Tier changes are handled by MISA administrators.`,
+      } satisfies TierAllowedResult;
+    }
+  }
+
+  return { allowed: true } satisfies TierAllowedResult;
+};
+
+const logAction = async (params: {
+  action: string;
+  category: string;
+  userId?: string | null;
+  userName: string;
+  userEmail: string;
+  userRole: string;
+  targetId?: string;
+  targetType?: string;
+  targetName?: string;
+  description: string;
+  ipAddress?: string;
+  userAgent?: string;
+  metadata?: Record<string, unknown>;
+  severity?: string;
+}) => {
+  try {
+    // The actor id is kept as a string, but the FK must reference a real user or be null.
+    // System actions (or since-deleted users) get a null userId while the name/email/role
+    // still record who acted. This prevents FK (P2003) failures from dropping audit entries.
+    let fkUserId: string | null = params.userId || null;
+    if (fkUserId) {
+      const exists = await prisma.user.findUnique({ where: { id: fkUserId }, select: { id: true } });
+      if (!exists) fkUserId = null;
+    }
+    return await prisma.auditlog.create({
+      data: {
+        id: uuidv4(),
+        ...params,
+        userId: fkUserId,
+        metadata: (params.metadata || {}) as Prisma.InputJsonValue,
+        timestamp: new Date(),
+        severity: params.severity || 'info'
+      }
+    });
+  } catch (err) {
+    console.error('Failed to create audit log:', err);
+    return null;
+  }
+};
+
+const getActiveSubscriptionConflict = async (userId: string, requestedTier?: string) => {
+  const activeSubscription = await getActiveUnexpiredSubscription(userId);
+  if (!activeSubscription) return null;
+
+  if (!requestedTier || activeSubscription.tier === requestedTier) {
+    return activeSubscription;
+  }
+
+  // Different tier while active is treated as an upgrade path and allowed.
+  return null;
+};
+
+const activateSubscription = async (userId: string, tier: string, billingPeriod: string, paymentId: string) => {
+  const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
+  if (!payment) throw new Error('Payment not found');
+  if (payment.subscriptionId) return null; // Already activated
+
+  const activeSubscription = await getActiveSubscriptionConflict(userId, tier);
+  if (activeSubscription) {
+    throw new Error(
+      `An active subscription already exists until ${activeSubscription.endDate.toISOString()}`
+    );
+  }
+
+  // Deactivate current active subscriptions
+  await prisma.subscription.updateMany({
+    where: { userId: String(userId), status: 'active' },
+    data: { status: 'cancelled' }
+  });
+
+  const endDate = new Date();
+  if (billingPeriod === 'monthly') endDate.setMonth(endDate.getMonth() + 1);
+  else endDate.setFullYear(endDate.getFullYear() + 1);
+
+  const subscription = await prisma.subscription.create({
+    data: {
+      id: uuidv4(),
+      userId: String(userId),
+      tier: String(tier),
+      amount: payment.amount,
+      endDate,
+      updatedAt: new Date(),
+      status: 'active'
+    }
+  });
+
+  await prisma.payment.update({
+    where: { id: payment.id },
+    data: {
+      subscriptionId: subscription.id,
+      description: `${String(tier).toUpperCase()} Membership - ${billingPeriod} (Mobile Money)`
+    }
+  });
+
+  // Assign a permanent MISA member number on first activation (idempotent)
+  const existingMN = await prisma.user.findUnique({ where: { id: String(userId) }, select: { memberNumber: true } });
+  let memberNumberToSet = existingMN?.memberNumber || undefined;
+  if (!memberNumberToSet) {
+    const mnYear = new Date().getFullYear();
+    const mnCount = await prisma.user.count({ where: { memberNumber: { startsWith: `MZ-${mnYear}-` } } });
+    memberNumberToSet = `MZ-${mnYear}-${String(mnCount + 1).padStart(4, '0')}`;
+  }
+  await prisma.user.update({
+    where: { id: String(userId) },
+    data: {
+      membershipTier: String(tier),
+      membershipStatus: 'active',
+      ...(memberNumberToSet ? { memberNumber: memberNumberToSet } : {})
+    }
+  });
+
+  await upsertMembershipCertificate(String(userId), subscription.endDate);
+
+  // Payment receipt / activation email (non-blocking; skipped if SMTP not configured)
+  try {
+    const m = await prisma.user.findUnique({ where: { id: String(userId) }, select: { email: true, firstName: true, lastName: true } });
+    if (m?.email) {
+      const e = paymentReceiptEmail(`${m.firstName} ${m.lastName}`, String(tier), payment.amount, memberNumberToSet);
+      sendEmail(m.email, e.subject, e.html).catch(() => {});
+    }
+  } catch { /* non-blocking */ }
+  return subscription;
+};
+
+const assertPrimePayConfigured = () => {
+  if (!PRIMEPAY_API_KEY) {
+    throw new Error('PrimePay API key (PRIMEPAY_API_KEY) is not configured');
+  }
+};
+
+// Users & Members API
+// Toggle associate status (admin) — associate members pay half the category fee
+app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const admin = (req as any).user;
+    const isAssociate = req.body?.isAssociate === true;
+    const updated = await prisma.user.update({
+      where: { id: req.params.id },
+      data: { isAssociate },
+      select: { id: true, isAssociate: true, firstName: true, lastName: true },
+    });
+    await logAction({
+      action: 'member.associate.updated', category: 'member',
+      userId: admin?.id || 'system', userName: 'Administrator',
+      userEmail: admin?.email || '', userRole: 'admin',
+      description: `${updated.firstName} ${updated.lastName} marked ${isAssociate ? 'as associate (50% fee)' : 'as standard member'}`,
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/members', requireAdmin, async (req, res) => {
+  try {
+    const members = await prisma.user.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    res.json(members);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+const MEMBER_CREATE_FIELDS = [
+  'email', 'firstName', 'lastName', 'phone', 'address', 'city', 'country', 'postalCode',
+  'province', 'district', 'organization', 'jobTitle', 'gender', 'nrcNumber',
+  'employmentStatus', 'currentEmployer', 'employerAddress', 'areasOfSpecialization',
+  'professionalQualifications', 'supervisorName', 'supervisorPosition', 'supervisorPhone',
+  'supervisorEmail', 'emergencyContactName', 'emergencyContactPhone',
+  'preferredCommunication', 'avatar', 'membershipCategory', 'isAssociate', 'role',
+] as const;
+
+app.post('/api/members', authenticateToken, async (req, res) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+    if (!body.email || !body.firstName || !body.lastName) {
+      return res.status(400).json({ error: 'email, firstName and lastName are required' });
+    }
+    if (!body.membershipTier || String(body.membershipTier).trim() === '') {
+      return res.status(400).json({ error: 'membershipTier is required' });
+    }
+
+    const data: Record<string, unknown> = { id: uuidv4() };
+    for (const key of MEMBER_CREATE_FIELDS) {
+      if (body[key] !== undefined && body[key] !== '') data[key] = body[key];
+    }
+    data.email = String(body.email).toLowerCase().trim();
+    data.membershipTier = String(body.membershipTier);
+    data.membershipStatus = 'pending';
+    data.registrationStatus = 'approved';
+    // dateOfBirth: DateTime? column - an empty string from a blank date input breaks
+    // Prisma's type coercion (needs null or a real date, never ""). This was the bug.
+    if (body.dateOfBirth && String(body.dateOfBirth).trim() !== '') {
+      const dob = new Date(String(body.dateOfBirth));
+      if (!isNaN(dob.getTime())) data.dateOfBirth = dob;
+    }
+
+    const newMember = await prisma.user.create({ data: data as Prisma.userCreateInput });
+    
+    // Log the action
+    await logAction({
+      action: 'member.create',
+      category: 'member',
+      userId: req.body.adminId || 'system', // Use adminId from request if available, fallback to system
+      userName: req.body.adminName || 'System',
+      userEmail: req.body.adminEmail || 'system@example.com',
+      userRole: 'admin',
+      targetId: newMember.id,
+      targetType: 'member',
+      targetName: `${newMember.firstName} ${newMember.lastName}`,
+      description: `Manually created member ${newMember.firstName} ${newMember.lastName}`,
+      severity: 'info'
+    });
+    
+    // Also create an initial subscription for manually added members
+    if (newMember.membershipTier) {
+      const endDate = new Date();
+      endDate.setFullYear(endDate.getFullYear() + 1);
+
+      await prisma.subscription.create({
+        data: {
+          id: uuidv4(),
+          userId: newMember.id,
+          tier: newMember.membershipTier,
+          amount: 0, // Admin created might be complimentary or paid offline
+          endDate,
+          updatedAt: new Date(),
+          status: 'active'
+        }
+      });
+
+      await logAction({
+        action: 'subscription.create',
+        category: 'subscription',
+        userId: req.body.adminId || 'system',
+        userName: req.body.adminName || 'System',
+        userEmail: req.body.adminEmail || 'system@example.com',
+        userRole: 'admin',
+        targetId: newMember.id,
+        targetType: 'member',
+        targetName: `${newMember.firstName} ${newMember.lastName}`,
+        description: `Created initial complimentary subscription (${newMember.membershipTier}) for ${newMember.firstName} ${newMember.lastName}`,
+        severity: 'info'
+      });
+    }
+
+    res.json(newMember);
+  } catch (err) {
+    console.error('POST /api/members failed. Body was:', JSON.stringify(req.body), 'Error:', err);
+    // Duplicate email is the common case: this person already has an account (often from
+    // self-registering earlier). Give the admin a clear, actionable message instead of a
+    // raw database error.
+    // P2002 = unique constraint violation. Checking the error shape directly (rather than
+    // Prisma.PrismaClientKnownRequestError) since Prisma is imported as a type-only import here.
+    if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002') {
+      return res.status(409).json({ error: 'A member with this email already exists. Check the member directory — they may already have an account.' });
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/members/:id', authenticateToken, async (req, res) => {
+  try {
+    const member = await prisma.user.findUnique({ where: { id: req.params.id } });
+    if (!member) return res.status(404).json({ error: 'User not found' });
+    res.json(member);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Fields a user (or admin) may update on a profile. Anything else in the body is ignored,
+// so stray keys (id, createdAt, role, relations) can't make the whole update fail.
+const EDITABLE_USER_FIELDS = [
+  'firstName', 'lastName', 'phone', 'address', 'city', 'country', 'postalCode',
+  'province', 'district',
+  'organization', 'jobTitle', 'gender', 'nrcNumber', 'employmentStatus',
+  'currentEmployer', 'employerAddress', 'areasOfSpecialization',
+  'professionalQualifications', 'supervisorName', 'supervisorPosition',
+  'supervisorPhone', 'supervisorEmail', 'emergencyContactName',
+  'emergencyContactPhone', 'preferredCommunication', 'avatar', 'registrationStatus',
+] as const;
+
+app.put('/api/members/:id', authenticateToken, async (req, res) => {
+  try {
+    // Ownership: you may edit your own profile; admins may edit anyone's.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    const isAdmin = requester?.role === 'admin';
+    if (!isAdmin && requester?.id !== req.params.id) {
+      return res.status(403).json({ error: 'You can only update your own profile' });
+    }
+    const body = req.body as Record<string, unknown>;
+    const data: Record<string, unknown> = {};
+    for (const key of EDITABLE_USER_FIELDS) {
+      if (body[key] !== undefined) data[key] = body[key];
+    }
+    // registrationStatus is admin-controlled. A member may only move their own
+    // record to 'submitted' (the KYC form does this after creating an application).
+    if (!isAdmin) {
+      if (data.registrationStatus !== undefined && data.registrationStatus !== 'submitted') {
+        delete data.registrationStatus;
+      }
+    }
+    // Admin-only fields: membership state, tier and the associate discount flag.
+    // A member must never be able to activate themselves or change their own tier.
+    if (isAdmin) {
+      for (const key of ['membershipStatus', 'membershipTier', 'membershipCategory', 'isAssociate'] as const) {
+        if (body[key] !== undefined) data[key] = body[key];
+      }
+    }
+    // `updatedAt` is maintained by the server, never taken from the client.
+    data.updatedAt = new Date();
+    if (body.dateOfBirth) data.dateOfBirth = new Date(String(body.dateOfBirth));
+    if (Object.keys(data).filter((k) => k !== 'updatedAt').length === 0) {
+      return res.status(400).json({ error: 'No editable fields supplied' });
+    }
+    const updated = await prisma.user.update({
+      where: { id: req.params.id },
+      data,
+    });
+    res.json(updated);
+  } catch (err) {
+    console.error('PUT /api/members/:id failed:', err);
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/members/:id', requireAdmin, async (req, res) => {
+  try {
+    await prisma.user.delete({ where: { id: req.params.id } });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Documents API
+const uploadsDir = path.resolve(__dirname, '../../uploads/documents');
+if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+const documentStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadsDir),
+  filename: (_req, file, cb) => cb(null, `${Date.now()}_${file.originalname.replace(/\s/g, '_')}`),
+});
+const ALLOWED_UPLOAD_MIME = ['application/pdf', 'image/png', 'image/jpeg'];
+const documentUpload = multer({
+  storage: documentStorage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_UPLOAD_MIME.includes(file.mimetype)) cb(null, true);
+    else cb(new Error('INVALID_FILE_TYPE'));
+  },
+});
+
+app.get('/api/documents', authenticateToken, async (req, res) => {
+  try {
+    const { userId } = req.query;
+    const where = userId ? { userId: String(userId) } : {};
+    const docs = await prisma.document.findMany({ where, orderBy: { uploadedAt: 'desc' } });
+    res.json(docs);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+const handleDocumentUpload = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  documentUpload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const anyErr = err as any;
+      if (anyErr?.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: 'File too large. Maximum size is 10MB.' });
+      }
+      if (anyErr?.message === 'INVALID_FILE_TYPE') {
+        return res.status(400).json({ error: 'Only PDF, PNG, and JPEG files are allowed.' });
+      }
+      return res.status(400).json({ error: 'File upload failed. Please try again.' });
+    }
+    next();
+  });
+};
+app.post('/api/documents/upload', authenticateToken, handleDocumentUpload, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file provided' });
+    const { userId, applicationId, type = 'other', name } = req.body;
+    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    const fileSize = req.file.size;
+    const kb = fileSize / 1024;
+    const fileSizeFormatted = kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`;
+    const doc = await prisma.document.create({
+      data: {
+        id: uuidv4(),
+        userId,
+        ...(applicationId ? { applicationId } : {}),
+        type,
+        name: name || req.file.originalname,
+        fileName: req.file.filename,
+        fileSize,
+        fileSizeFormatted,
+        mimeType: req.file.mimetype,
+        url: `/uploads/documents/${req.file.filename}`,
+        status: 'pending',
+      }
+    });
+    res.json(doc);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Authenticated document file access — admin OR the document's owner only.
+// Accepts JWT via Authorization header OR ?token= query (needed for <img>/<iframe> which can't set headers).
+app.get('/api/documents/file/:id', async (req, res) => {
+  try {
+    const headerToken = (req.headers['authorization'] || '').split(' ')[1];
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const token = headerToken || queryToken;
+    if (!token) return res.status(401).json({ error: 'Access token required' });
+
+    let requester: any;
+    try {
+      requester = jwt.verify(token, JWT_SECRET);
+    } catch {
+      return res.status(403).json({ error: 'Invalid or expired token' });
+    }
+
+    const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+
+    const isAdmin = requester?.role === 'admin';
+    const isOwner = doc.userId && requester?.id && doc.userId === requester.id;
+    if (!isAdmin && !isOwner) {
+      return res.status(403).json({ error: 'Not authorized to access this document' });
+    }
+
+    const filePath = path.join(uploadsDir, doc.fileName);
+    if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found on disk' });
+
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, no-store');
+    // inline so images/PDFs render in the preview; download links still force download client-side
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/documents/:id', authenticateToken, async (req, res) => {
+  try {
+    const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    const filePath = path.join(uploadsDir, doc.fileName);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    await prisma.document.delete({ where: { id: req.params.id } });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/documents/:id/verify', requireAdmin, async (req, res) => {
+  try {
+    const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    const updated = await prisma.document.update({
+      where: { id: req.params.id },
+      data: { status: 'verified', verifiedAt: new Date(), verifiedBy: (req as any).user?.id, rejectionReason: null }
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post('/api/documents/:id/reject', requireAdmin, async (req, res) => {
+  try {
+    const { reason } = req.body;
+    const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    const updated = await prisma.document.update({
+      where: { id: req.params.id },
+      data: { status: 'rejected', verifiedAt: new Date(), verifiedBy: (req as any).user?.id, rejectionReason: reason || 'No reason provided' }
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get('/api/activity/me', authenticateToken, async (req, res) => {
+  try {
+    const userId = (req as any).user?.id;
+    const logs = await prisma.auditlog.findMany({
+      where: { userId },
+      orderBy: { timestamp: 'desc' },
+      take: 50
+    });
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+// Documents (KYC IDs, endorsement letters) are NOT served statically — they go through
+// the authenticated /api/documents/file/:id route (admin-or-owner). Only certificates
+// (the member's own, shareable) remain openly served.
+app.use('/uploads/certificates', express.static(path.resolve(__dirname, '../../uploads/certificates')));
+
+// Registration Applications API
+app.get('/api/applications', requireAdmin, async (req, res) => {
+  try {
+    const { status } = req.query;
+    const filter = status ? { status: String(status) } : {};
+    const apps = await prisma.registrationapplication.findMany({
+      where: filter,
+      orderBy: { submittedAt: 'desc' },
+      include: { documents: true }
+    });
+    res.json(apps);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/applications/:id', requireAdmin, async (req, res) => {
+  try {
+    const appRecord = await prisma.registrationapplication.findUnique({
+      where: { id: req.params.id },
+      include: { documents: true }
+    });
+    if (!appRecord) return res.status(404).json({ error: 'Application not found' });
+    res.json(appRecord);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Member: fetch their own latest application (for status + admin notes / info requests).
+app.get('/api/applications/mine', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    const app = await prisma.registrationapplication.findFirst({
+      where: { userId: requester?.id },
+      orderBy: { submittedAt: 'desc' },
+      select: { id: true, status: true, notes: true, rejectionReason: true, submittedAt: true },
+    });
+    res.json(app || null);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/applications', authenticateToken, async (req, res) => {
+  try {
+    // Validate compliance rules
+    const { membershipCategory, membershipTier, firstName, lastName, email, jobTitle, currentEmployer, organization, organizationType, ownership, supervisorName, supervisorEmail } = req.body;
+
+    const violations: { code: string; message: string }[] = [];
+
+    // Check individual compliance
+    if (membershipCategory === 'individual') {
+      const jobTitleLower = (jobTitle || '').toLowerCase();
+      const employerLower = (currentEmployer || '').toLowerCase();
+
+      const restrictedOccupations = ['politician', 'member of parliament', 'mp', 'senator', 'minister', 'government official', 'police', 'military', 'armed forces', 'secret service'];
+      if (restrictedOccupations.some(occ => jobTitleLower.includes(occ))) {
+        violations.push({
+          code: 'RESTRICTED_OCCUPATION',
+          message: 'Individuals in government, military, or law enforcement positions cannot register.'
+        });
+      }
+
+      if (['police', 'military', 'armed forces', 'government', 'secret service'].some(kw => employerLower.includes(kw))) {
+        violations.push({
+          code: 'GOVERNMENT_EMPLOYEE',
+          message: 'Employees of government, military, or security services cannot register.'
+        });
+      }
+
+      // Student membership requires school endorsement
+      if (membershipTier === 'student') {
+        if (!supervisorName || !supervisorEmail) {
+          violations.push({
+            code: 'MISSING_SCHOOL_ENDORSEMENT',
+            message: 'Student membership requires school or educational institution endorsement.'
+          });
+        }
+      }
+    }
+
+    // Check institutional compliance
+    if (membershipCategory === 'institutional') {
+      const orgNameLower = (organization || '').toLowerCase();
+      const ownershipLower = (ownership || '').toLowerCase();
+
+      const restrictedMedia = ['zambia national broadcasting corporation', 'znbc', 'zambia news and information services', 'znis', 'times of zambia', 'state broadcaster'];
+      if (restrictedMedia.some(media => orgNameLower.includes(media))) {
+        violations.push({
+          code: 'STATE_OWNED_MEDIA',
+          message: 'State-owned media houses cannot register as institutional members.'
+        });
+      }
+
+      if (ownershipLower.includes('state') || ownershipLower.includes('government')) {
+        violations.push({
+          code: 'STATE_OWNERSHIP',
+          message: 'State-owned organizations cannot register for institutional membership.'
+        });
+      }
+    }
+
+    if (violations.length > 0) {
+      return res.status(400).json({ error: 'Compliance validation failed', violations });
+    }
+
+    // Create application
+    const newApp = await prisma.registrationapplication.create({
+      data: {
+        id: uuidv4(),
+        ...req.body
+      }
+    });
+
+    // Sync submitted KYC details onto the user record so the member's profile and the
+    // admin's member view show the data immediately (previously only copied on approval).
+    try {
+      const requester = (req as any).user;
+      const syncUserId = requester?.id;
+      if (syncUserId) {
+        const b = req.body as Record<string, any>;
+        const userFields: Record<string, any> = {};
+        const copy = (k: string, v: any) => { if (v !== undefined && v !== null && v !== '') userFields[k] = v; };
+        copy('phone', b.phone);
+        copy('gender', b.gender);
+        copy('nrcNumber', b.nrcNumber);
+        if (b.dateOfBirth) userFields.dateOfBirth = new Date(b.dateOfBirth);
+        copy('employmentStatus', b.employmentStatus);
+        copy('currentEmployer', b.currentEmployer);
+        copy('employerAddress', b.employerAddress);
+        copy('jobTitle', b.jobTitle);
+        copy('dutyStation', b.dutyStation);
+        copy('areasOfSpecialization', b.areasOfSpecialization);
+        copy('professionalQualifications', b.professionalQualifications);
+        copy('supervisorName', b.supervisorName);
+        copy('supervisorPosition', b.supervisorPosition);
+        copy('supervisorPhone', b.supervisorPhone);
+        copy('supervisorEmail', b.supervisorEmail);
+        copy('emergencyContactName', b.emergencyContactName);
+        copy('emergencyContactPhone', b.emergencyContactPhone);
+        copy('preferredCommunication', b.preferredCommunication);
+        copy('province', b.province);
+        copy('district', b.district);
+        // institutional
+        copy('organization', b.organization);
+        copy('organizationType', b.organizationType);
+        copy('ownership', b.ownership);
+        copy('address', b.location || b.postalAddress);
+        copy('city', b.location);
+        copy('contactPerson', b.contactPerson);
+        copy('website', b.website);
+        if (Object.keys(userFields).length) {
+          await prisma.user.update({ where: { id: syncUserId }, data: userFields });
+        }
+      }
+    } catch (syncErr) {
+      console.error('[applications] user profile sync failed (non-blocking):', syncErr);
+    }
+
+    await logAction({
+      action: 'application.submit',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'application',
+      userId: req.body.userId || 'anonymous',
+      userName: `${firstName} ${lastName}`,
+      userEmail: email,
+      userRole: 'applicant',
+      targetId: newApp.id,
+      targetType: 'application',
+      targetName: `${firstName} ${lastName} - ${membershipCategory}`,
+      description: `New ${membershipCategory} ${membershipTier} membership application submitted`,
+      severity: 'info'
+    });
+
+    res.json(newApp);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/applications/:id', authenticateToken, async (req, res) => {
+  try {
+    const updated = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: req.body
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Specific Approvals API
+app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
+  try {
+    const appRecord = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: {
+        status: 'approved',
+        approvedAt: new Date(),
+        approvedBy: req.body.approvedBy || 'system',
+        notes: req.body.notes
+      }
+    });
+
+    // If a user with this email already exists (self-registered), just approve them
+    // instead of trying to create a duplicate account
+    const existingUser = await prisma.user.findUnique({ where: { email: appRecord.email } });
+
+    let memberRecord;
+    if (existingUser) {
+      memberRecord = await prisma.user.update({
+        where: { id: existingUser.id },
+        data: {
+          registrationStatus: 'approved',
+          approvalDate: new Date(),
+          approvedBy: req.body.approvedBy || 'system',
+          // Update with any richer KYC data from the application
+          firstName: appRecord.firstName,
+          lastName: appRecord.lastName,
+          phone: appRecord.phone ?? existingUser.phone,
+          address: appRecord.address ?? existingUser.address,
+          city: appRecord.city ?? existingUser.city,
+          country: appRecord.country ?? existingUser.country,
+          postalCode: appRecord.postalCode ?? existingUser.postalCode,
+          organization: appRecord.organization ?? existingUser.organization,
+          jobTitle: appRecord.jobTitle ?? existingUser.jobTitle,
+          dateOfBirth: appRecord.dateOfBirth ?? existingUser.dateOfBirth,
+          membershipTier: appRecord.membershipTier,
+          membershipCategory: appRecord.membershipCategory,
+          gender: appRecord.gender ?? existingUser.gender,
+          nrcNumber: appRecord.nrcNumber ?? existingUser.nrcNumber,
+          currentEmployer: appRecord.currentEmployer ?? existingUser.currentEmployer,
+          supervisorName: appRecord.supervisorName ?? existingUser.supervisorName,
+          supervisorEmail: appRecord.supervisorEmail ?? existingUser.supervisorEmail,
+          ownership: appRecord.ownership ?? existingUser.ownership,
+          organizationType: appRecord.organizationType ?? existingUser.organizationType,
+          contactPerson: appRecord.contactPerson ?? existingUser.contactPerson,
+        }
+      });
+      // Link application to the existing user if not already linked
+      if (!appRecord.userId) {
+        await prisma.registrationapplication.update({
+          where: { id: req.params.id },
+          data: { userId: existingUser.id }
+        });
+      }
+    } else {
+      // No account yet — create a new user (e.g. paper applications)
+      memberRecord = await prisma.user.create({
+        data: {
+          id: uuidv4(),
+          email: appRecord.email,
+          firstName: appRecord.firstName,
+          lastName: appRecord.lastName,
+          role: 'member',
+          membershipStatus: 'pending',
+          membershipTier: appRecord.membershipTier,
+          membershipCategory: appRecord.membershipCategory,
+          phone: appRecord.phone,
+          address: appRecord.address,
+          city: appRecord.city,
+          country: appRecord.country,
+          postalCode: appRecord.postalCode,
+          organization: appRecord.organization,
+          jobTitle: appRecord.jobTitle,
+          dateOfBirth: appRecord.dateOfBirth,
+          registrationStatus: 'approved',
+          registrationDate: appRecord.submittedAt,
+          approvalDate: appRecord.approvedAt,
+          approvedBy: appRecord.approvedBy,
+        }
+      });
+    }
+
+    await logAction({
+      action: 'member.approve',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'member',
+      userId: req.body.approvedBy || 'system',
+      userName: 'Administrator',
+      userEmail: req.body.adminEmail || 'admin@misa.org',
+      userRole: 'admin',
+      targetId: memberRecord.id,
+      targetType: 'member',
+      targetName: `${memberRecord.firstName} ${memberRecord.lastName}`,
+      description: `Approved membership application for ${memberRecord.firstName} ${memberRecord.lastName}`,
+      metadata: { applicationId: req.params.id },
+      severity: 'info'
+    });
+
+    res.json({ application: appRecord, user: memberRecord });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Admin opens an application to review it: set under_review, sync the user, notify them.
+app.post('/api/applications/:id/under-review', requireAdmin, async (req, res) => {
+  try {
+    const application = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: { status: 'under_review', reviewedAt: new Date() },
+    });
+    if (application.userId) {
+      await prisma.user.update({
+        where: { id: application.userId },
+        data: { registrationStatus: 'under_review' },
+      });
+    }
+    if (application.email) {
+      const e = applicationUnderReviewEmail(`${application.firstName} ${application.lastName}`);
+      sendEmail(application.email, e.subject, e.html).catch(() => {});
+    }
+    res.json(application);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/applications/:id/request-info', requireAdmin, async (req, res) => {
+  try {
+    const { notes } = req.body as { notes?: string };
+    if (!notes || !notes.trim()) return res.status(400).json({ error: 'notes are required' });
+    const application = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: { status: 'requires_info', notes: notes.trim() },
+    });
+    // Sync the member's user record so their dashboard reflects the request.
+    if (application.userId) {
+      await prisma.user.update({
+        where: { id: application.userId },
+        data: { registrationStatus: 'requires_info' },
+      });
+      const member = await prisma.user.findUnique({ where: { id: application.userId }, select: { email: true, firstName: true, lastName: true } });
+      if (member?.email) { const e = infoRequestedEmail(`${member.firstName} ${member.lastName}`, notes.trim()); sendEmail(member.email, e.subject, e.html).catch(() => {}); }
+    }
+    res.json(application);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/applications/:id/reject', requireAdmin, async (req, res) => {
+  try {
+    const updated = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: {
+        status: 'rejected',
+        rejectedAt: new Date(),
+        rejectedBy: req.body.rejectedBy || 'system',
+        rejectionReason: req.body.rejectionReason,
+        notes: req.body.notes
+      }
+    });
+
+    await logAction({
+      action: 'member.reject',
+      category: 'member',
+      userId: req.body.adminId || 'system',
+      userName: req.body.adminName || 'System',
+      userEmail: req.body.adminEmail || 'system@example.com',
+      userRole: 'admin',
+      targetId: req.params.id,
+      targetType: 'application',
+      targetName: `${updated.firstName} ${updated.lastName}`,
+      description: `Rejected membership application for ${updated.firstName} ${updated.lastName}. Reason: ${req.body.rejectionReason}`,
+      metadata: { reason: req.body.rejectionReason },
+      severity: 'warning'
+    });
+
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/applications/:id/reactivate', requireAdmin, async (req, res) => {
+  try {
+    // Check if it's already rejected
+    const application = await prisma.registrationapplication.findUnique({
+      where: { id: req.params.id }
+    });
+    
+    if (!application || application.status !== 'rejected') {
+      return res.status(400).json({ error: 'Only rejected applications can be reactivated' });
+    }
+
+    const updated = await prisma.registrationapplication.update({
+      where: { id: req.params.id },
+      data: {
+        status: 'under_review',
+        rejectionReason: null, // Clear rejection reason
+        notes: req.body.notes || application.notes
+      }
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+
+// Dashboard stats API mapping
+app.get('/api/stats', requireAdmin, async (req, res) => {
+  try {
+    const normalize = (value: string | null | undefined) => (value || '').trim().toLowerCase();
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+
+    const [
+      totalMembers,
+      statusGroups,
+      tierGroups,
+      categoryGroups,
+      provinceGroups,
+      applicationStatusGroups,
+      newMembersThisMonth,
+      paymentsThisYear
+    ] = await Promise.all([
+      prisma.user.count(),
+      prisma.user.groupBy({ by: ['membershipStatus'], _count: { _all: true } }),
+      prisma.user.groupBy({ by: ['membershipTier'], _count: { _all: true } }),
+      prisma.user.groupBy({ by: ['membershipCategory'], _count: { _all: true } }),
+      prisma.user.groupBy({ by: ['province', 'district'], _count: { _all: true }, where: { role: { not: 'admin' }, registrationStatus: 'approved' } }),
+      prisma.registrationapplication.groupBy({ by: ['status'], _count: { _all: true } }),
+      prisma.user.count({
+        where: {
+          createdAt: { gte: monthStart }
+        }
+      }),
+      prisma.payment.findMany({
+        where: { createdAt: { gte: yearStart } },
+        select: { amount: true, status: true, createdAt: true }
+      })
+    ]);
+
+    const sumGroup = <T extends Record<string, unknown>>(
+      groups: Array<T & { _count: { _all: number } }>,
+      key: keyof T,
+      target: string
+    ) => groups.reduce((acc, group) => {
+      const value = group[key];
+      const normalizedValue = typeof value === 'string' ? normalize(value) : '';
+      return normalizedValue === target ? acc + group._count._all : acc;
+    }, 0);
+
+    const sumGroupsIn = <T extends Record<string, unknown>>(
+      groups: Array<T & { _count: { _all: number } }>,
+      key: keyof T,
+      accepted: string[]
+    ) => groups.reduce((acc, group) => {
+      const value = group[key];
+      const normalizedValue = typeof value === 'string' ? normalize(value) : '';
+      return accepted.includes(normalizedValue) ? acc + group._count._all : acc;
+    }, 0);
+
+    const byTier = {
+      bronze: sumGroup(tierGroups, 'membershipTier', 'bronze'),
+      silver: sumGroup(tierGroups, 'membershipTier', 'silver'),
+      gold: sumGroup(tierGroups, 'membershipTier', 'gold'),
+      student: sumGroup(tierGroups, 'membershipTier', 'student'),
+      institution: sumGroup(tierGroups, 'membershipTier', 'institutional')
+    };
+
+    const byCategory = {
+      individual: sumGroup(categoryGroups, 'membershipCategory', 'individual'),
+      institutional: sumGroup(categoryGroups, 'membershipCategory', 'institutional')
+    };
+
+    const byStatus = {
+      active: sumGroup(statusGroups, 'membershipStatus', 'active'),
+      pending: sumGroup(statusGroups, 'membershipStatus', 'pending'),
+      inactive: sumGroup(statusGroups, 'membershipStatus', 'inactive'),
+      suspended: sumGroup(statusGroups, 'membershipStatus', 'suspended'),
+      expired: sumGroup(statusGroups, 'membershipStatus', 'expired')
+    };
+
+    // Approved members per province, with a district breakdown inside each.
+    // Members without a province appear as 'Not specified' — the backfill queue.
+    const provinceMap = new Map<string, { province: string; total: number; districts: { district: string; total: number }[] }>();
+    for (const g of provinceGroups) {
+      const pKey = g.province || 'Not specified';
+      const dKey = g.district || 'Not specified';
+      const n = g._count._all;
+      const row = provinceMap.get(pKey) || { province: pKey, total: 0, districts: [] };
+      row.total += n;
+      const existing = row.districts.find((d) => d.district === dKey);
+      if (existing) existing.total += n;
+      else row.districts.push({ district: dKey, total: n });
+      provinceMap.set(pKey, row);
+    }
+    const byProvince = Array.from(provinceMap.values())
+      .map((row) => ({
+        ...row,
+        districts: row.districts.sort((a, b) => b.total - a.total || a.district.localeCompare(b.district)),
+      }))
+      .sort((a, b) => {
+        if (a.province === 'Not specified') return 1;
+        if (b.province === 'Not specified') return -1;
+        return b.total - a.total || a.province.localeCompare(b.province);
+      });
+    const approvedTotal = byProvince.reduce((sum, r) => sum + r.total, 0);
+
+    const pendingApprovals = sumGroupsIn(
+      applicationStatusGroups,
+      'status',
+      ['submitted', 'under_review']
+    );
+
+    const completedPaymentsThisYear = paymentsThisYear.filter(
+      (payment) => normalize(payment.status) === 'completed'
+    );
+
+    const revenueThisYear = completedPaymentsThisYear.reduce(
+      (sum, payment) => sum + payment.amount,
+      0
+    );
+    const revenueThisMonth = completedPaymentsThisYear
+      .filter((payment) => payment.createdAt >= monthStart)
+      .reduce((sum, payment) => sum + payment.amount, 0);
+
+    const expiringSoonCount = await prisma.subscription.count({
+      where: {
+        status: 'active',
+        endDate: { gte: new Date(), lte: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) },
+      },
+    });
+    res.json({
+      totalMembers,
+      activeMembers: byStatus.active,
+      pendingMembers: byStatus.pending,
+      expiredMembers: byStatus.expired,
+      expiringSoon: expiringSoonCount,
+      newMembersThisMonth,
+      revenueThisMonth,
+      revenueThisYear,
+      pendingApprovals,
+      byStatus,
+      byTier,
+      byProvince,
+      approvedTotal,
+      byCategory
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/analytics/recent-activity', requireAdmin, async (req, res) => {
+  try {
+    const parsedLimit = Number.parseInt(String(req.query.limit || '10'), 10);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(parsedLimit, 1), 50)
+      : 10;
+
+    const [recentMembers, recentPayments, recentApplications] = await Promise.all([
+      prisma.user.findMany({
+        where: { role: { not: 'admin' } },
+        select: { id: true, firstName: true, lastName: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: limit
+      }),
+      prisma.payment.findMany({
+        select: {
+          id: true,
+          userId: true,
+          amount: true,
+          currency: true,
+          status: true,
+          tier: true,
+          paymentMethod: true,
+          createdAt: true
+        },
+        orderBy: { createdAt: 'desc' },
+        take: limit
+      }),
+      prisma.registrationapplication.findMany({
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          status: true,
+          submittedAt: true,
+          reviewedAt: true,
+          approvedAt: true,
+          rejectedAt: true
+        },
+        orderBy: { submittedAt: 'desc' },
+        take: limit
+      })
+    ]);
+
+    const normalize = (value: string | null | undefined) => (value || '').trim().toLowerCase();
+    const payerIds = Array.from(new Set(recentPayments.map((payment) => payment.userId)));
+    const payers = await prisma.user.findMany({
+      where: { id: { in: payerIds } },
+      select: { id: true, firstName: true, lastName: true }
+    });
+    const payerNamesById = new Map(
+      payers.map((payer) => [payer.id, `${payer.firstName} ${payer.lastName}`.trim()])
+    );
+
+    const memberEvents = recentMembers.map((member) => ({
+      id: `member-${member.id}-${member.createdAt.toISOString()}`,
+      type: 'member_registration',
+      title: 'New member registration',
+      description: `${member.firstName} ${member.lastName} joined`,
+      timestamp: member.createdAt
+    }));
+
+    const paymentEvents = recentPayments
+      .filter((payment) => {
+        const st = normalize(payment.status);
+        return st === 'completed' || st === 'failed';
+      })
+      .map((payment) => {
+      const paymentStatus = normalize(payment.status);
+      const tierLabel = payment.tier ? `${payment.tier.toUpperCase()} ` : '';
+      const payerName = payerNamesById.get(payment.userId) || `Member ${payment.userId}`;
+      const paymentMethod = payment.paymentMethod ? ` via ${payment.paymentMethod}` : '';
+
+      const title =
+        paymentStatus === 'completed'
+          ? 'Payment processed'
+          : paymentStatus === 'failed'
+            ? 'Payment failed'
+            : 'Payment update';
+
+      return {
+        id: `payment-${payment.id}-${payment.createdAt.toISOString()}`,
+        type: paymentStatus === 'failed' ? 'payment_failed' : 'payment_completed',
+        title,
+        description: `${tierLabel}payment of ${payment.currency} ${payment.amount.toFixed(2)} from ${payerName}${paymentMethod}`,
+        timestamp: payment.createdAt
+      };
+    });
+
+    const applicationEvents = recentApplications.map((application) => {
+      const status = normalize(application.status);
+      const fullName = `${application.firstName} ${application.lastName}`.trim();
+      const latestTimestamp =
+        application.approvedAt ||
+        application.rejectedAt ||
+        application.reviewedAt ||
+        application.submittedAt;
+
+      let title = 'Application submitted';
+      let type = 'application_submitted';
+      if (status === 'approved' && application.approvedAt) {
+        title = 'Application approved';
+        type = 'application_approved';
+      } else if (status === 'rejected' && application.rejectedAt) {
+        title = 'Application rejected';
+        type = 'application_rejected';
+      } else if (status === 'under_review') {
+        title = 'Application under review';
+        type = 'application_review';
+      }
+
+      return {
+        id: `application-${application.id}-${latestTimestamp.toISOString()}`,
+        type,
+        title,
+        description: `${fullName} application is ${status.replace('_', ' ')}`,
+        timestamp: latestTimestamp
+      };
+    });
+
+    const recentActivity = [...memberEvents, ...paymentEvents, ...applicationEvents]
+      .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime())
+      .slice(0, limit)
+      .map((event) => ({
+        ...event,
+        timestamp: event.timestamp.toISOString()
+      }));
+
+    res.json(recentActivity);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Subscriptions & Payments API
+app.get('/api/subscriptions/current', authenticateToken, async (req, res) => {
+  try {
+    const { userId } = req.query;
+    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+
+    const { activeSubscription } = await syncMembershipAccessState(String(userId));
+    let subscription = activeSubscription;
+    if (subscription) {
+      subscription = await prisma.subscription.findFirst({
+        where: { id: subscription.id },
+        include: { payments: true }
+      });
+    }
+
+    res.json(subscription);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Admin: set/adjust a member's membership validity (expiry date), with required reason.
+// Handles offline payments (bank transfer, cheque, cash) — admin manually sets validity.
+app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const admin = (req as any).user;
+    const { userId } = req.params;
+    const { endDate, reason, tier } = req.body as { endDate?: string; reason?: string; tier?: string };
+
+    if (!endDate || !reason || !reason.trim()) {
+      return res.status(400).json({ error: 'endDate and reason are required' });
+    }
+    const newEnd = new Date(endDate);
+    if (isNaN(newEnd.getTime())) {
+      return res.status(400).json({ error: 'Invalid endDate' });
+    }
+
+    const member = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, membershipTier: true, firstName: true, lastName: true } });
+    if (!member) return res.status(404).json({ error: 'Member not found' });
+
+    const existing = await prisma.subscription.findFirst({
+      where: { userId, status: 'active' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    let subscription;
+    if (existing) {
+      subscription = await prisma.subscription.update({
+        where: { id: existing.id },
+        data: { endDate: newEnd, updatedAt: new Date() },
+      });
+    } else {
+      subscription = await prisma.subscription.create({
+        data: {
+          id: uuidv4(),
+          userId,
+          tier: String(tier || member.membershipTier || 'bronze'),
+          amount: 0,
+          endDate: newEnd,
+          updatedAt: new Date(),
+          status: 'active',
+        },
+      });
+      await prisma.user.update({ where: { id: userId }, data: { membershipStatus: 'active' } });
+    }
+
+    // Assign a permanent MISA member number on activation (idempotent) — same as the
+    // payment path, so offline-activated members also get their MZ number, not 'Pending'.
+    const existingMN = await prisma.user.findUnique({ where: { id: userId }, select: { memberNumber: true } });
+    if (!existingMN?.memberNumber) {
+      const mnYear = new Date().getFullYear();
+      const mnCount = await prisma.user.count({ where: { memberNumber: { startsWith: `MZ-${mnYear}-` } } });
+      const memberNumberToSet = `MZ-${mnYear}-${String(mnCount + 1).padStart(4, '0')}`;
+      await prisma.user.update({ where: { id: userId }, data: { memberNumber: memberNumberToSet } });
+    }
+    await upsertMembershipCertificate(userId, newEnd);
+
+    await logAction({
+      action: 'subscription.validity.updated', category: 'member',
+      userId: admin?.id || 'system', userName: 'Administrator',
+      userEmail: admin?.email || '', userRole: 'admin',
+      description: `Validity for ${member.firstName} ${member.lastName} set to ${newEnd.toISOString().slice(0,10)} — reason: ${reason.trim()}`,
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
+    });
+
+    res.json(subscription);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/subscriptions', authenticateToken, async (req, res) => {
+  try {
+    const { userId, tier, amount, billingPeriod } = req.body;
+
+    const allowed = await assertTierAllowedForUser(String(userId), String(tier));
+    if (!allowed.allowed) {
+      return res.status(allowed.status).json({ error: allowed.error });
+    }
+
+    const activeSubscription = await getActiveSubscriptionConflict(String(userId), String(tier));
+    if (activeSubscription) {
+      return res.status(409).json({
+        error: 'Subscription already active',
+        activeUntil: activeSubscription.endDate
+      });
+    }
+    
+    // Deactivate current active subscriptions
+    await prisma.subscription.updateMany({
+      where: { userId, status: 'active' },
+      data: { status: 'cancelled' }
+    });
+
+    const endDate = new Date();
+    if (billingPeriod === 'monthly') endDate.setMonth(endDate.getMonth() + 1);
+    else endDate.setFullYear(endDate.getFullYear() + 1);
+
+    const subscription = await prisma.subscription.create({
+      data: {
+        id: uuidv4(),
+        userId,
+        tier,
+        amount: parseFloat(amount),
+        endDate,
+        updatedAt: new Date(),
+        status: 'active'
+      }
+    });
+
+    // Create payment record
+    await prisma.payment.create({
+      data: {
+        id: uuidv4(),
+        userId,
+        subscriptionId: subscription.id,
+        amount: parseFloat(amount),
+        paymentMethod: req.body.paymentMethod || 'Manual',
+        description: `${tier.toUpperCase()} Membership - ${billingPeriod}`,
+        status: 'completed'
+      }
+    });
+
+    // Update user tier
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        membershipTier: tier,
+        membershipStatus: 'active'
+      }
+    });
+
+    await upsertMembershipCertificate(userId, subscription.endDate);
+
+    const userObj = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { firstName: true, lastName: true, email: true, role: true }
+    });
+
+    await logAction({
+      action: 'subscription.create',
+      category: 'subscription',
+      userId: userId,
+      userName: userObj ? `${userObj.firstName} ${userObj.lastName}` : 'Unknown',
+      userEmail: userObj?.email || 'unknown@example.com',
+      userRole: userObj?.role || 'member',
+      targetId: subscription.id,
+      targetType: 'subscription',
+      targetName: `${String(tier).toUpperCase()} Membership`,
+      description: `Subscribed to ${String(tier).toUpperCase()} tier (${billingPeriod})`,
+      metadata: { amount, billingPeriod },
+      severity: 'info'
+    });
+
+    res.json(subscription);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/subscriptions/activate-from-payment', authenticateToken, async (req, res) => {
+  try {
+    const { userId, tier, billingPeriod, referenceId } = req.body as {
+      userId?: string;
+      tier?: string;
+      billingPeriod?: 'monthly' | 'yearly';
+      referenceId?: string;
+    };
+
+    if (!userId || !tier || !billingPeriod || !referenceId) {
+      return res.status(400).json({ error: 'userId, tier, billingPeriod and referenceId are required' });
+    }
+
+    const allowed = await assertTierAllowedForUser(String(userId), String(tier));
+    if (!allowed.allowed) {
+      return res.status(allowed.status).json({ error: allowed.error });
+    }
+
+    const payment = await prisma.payment.findFirst({
+      where: { userId: String(userId), transactionId: String(referenceId) }
+    });
+
+    if (!payment) {
+      return res.status(404).json({ error: 'Payment not found for the provided referenceId' });
+    }
+
+    if (payment.status !== 'completed') {
+      return res.status(400).json({ error: 'Payment is not completed yet' });
+    }
+
+    let subscription = null;
+    try {
+      subscription = await activateSubscription(
+        String(userId),
+        String(tier),
+        String(billingPeriod),
+        payment.id
+      );
+    } catch (activationError) {
+      const message = String(activationError);
+      if (message.includes('active subscription already exists')) {
+        const existing = await getActiveUnexpiredSubscription(String(userId));
+        return res.status(409).json({
+          error: 'Subscription already active',
+          activeUntil: existing?.endDate
+        });
+      }
+      throw activationError;
+    }
+
+    // activateSubscription returns null when already activated (idempotency guard).
+    // Return the existing active subscription so the frontend treats it as success.
+    if (!subscription) {
+      subscription = await prisma.subscription.findFirst({
+        where: { userId: String(userId), status: 'active' },
+        orderBy: { createdAt: 'desc' }
+      });
+    }
+
+    res.json(subscription);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/payments', requireAdmin, async (req, res) => {
+  try {
+    const { userId, status } = req.query;
+    const filter: Prisma.paymentWhereInput = {};
+    if (userId) filter.userId = String(userId);
+    if (status) filter.status = String(status);
+    const payments = await prisma.payment.findMany({
+      where: filter,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        user: {
+          select: { firstName: true, lastName: true, email: true, memberNumber: true },
+        },
+      },
+    });
+    res.json(payments);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ─── PrimePay Mobile Money ───────────────────────────────────────────────────
+
+app.post('/api/payments/mobile-money/initiate', authenticateToken, paymentLimiter, async (req, res) => {
+  try {
+    const { userId, amount, accountNumber, currency = 'ZMW', narration, email, tier, billingPeriod } = req.body as {
+      userId: string; amount: number; accountNumber: string; currency?: string;
+      narration?: string; email?: string; tier: string; billingPeriod: string;
+    };
+
+    if (!userId || !amount || !accountNumber || !tier) {
+      return res.status(400).json({ error: 'userId, amount, accountNumber, and tier are required' });
+    }
+
+    assertPrimePayConfigured();
+
+    const allowed = await assertTierAllowedForUser(userId, tier);
+    if (!allowed.allowed) {
+      return res.status(allowed.status).json({ error: allowed.error });
+    }
+    const expectedFee = await getTierFeeFromDb(tier);
+    if (!expectedFee) {
+      return res.status(400).json({ error: 'Invalid or inactive membership tier' });
+    }
+    // Associate members (media training institutions, journalists' associations, etc.)
+    // pay half the fee of the category they apply for.
+    const payingUser = await prisma.user.findUnique({ where: { id: userId }, select: { isAssociate: true, firstName: true, lastName: true, memberNumber: true } });
+    const expectedAmount = payingUser?.isAssociate ? expectedFee.price / 2 : expectedFee.price;
+    if (Number(amount) !== expectedAmount) {
+      return res.status(400).json({ error: `Invalid amount for ${tier} tier${payingUser?.isAssociate ? ' (associate)' : ''}. Expected ${expectedAmount} ${expectedFee.currency}.` });
+    }
+
+    const externalRef = `MISA-${userId.slice(0, 8)}-${Date.now()}`;
+    // Name (and member number, once assigned) so the payment is identifiable on PrimePay.
+    const payerName = [payingUser?.firstName, payingUser?.lastName].filter(Boolean).join(' ').trim();
+    const payerLabel = payingUser?.memberNumber ? `${payingUser.memberNumber} ${payerName}`.trim() : (payerName || userId.slice(0, 8));
+
+    await initiateCollection(
+      {
+        payer_number: accountNumber.replace(/\D/g, '').replace(/^0/, '260'),
+        external_reference: externalRef,
+        payment_narration: `MISA ${payerLabel} - ${tier}`,
+        currency,
+        amount: amount.toString(),
+        account_number: userId.replace(/-/g, '').slice(0, 16),
+      },
+      PRIMEPAY_API_KEY
+    );
+
+    const payment = await prisma.payment.create({
+      data: {
+        id: uuidv4(),
+        userId,
+        amount,
+        currency,
+        status: 'pending',
+        paymentMethod: 'MobileMoney',
+        transactionId: externalRef,
+        description: narration || `MISA Membership - ${tier}`,
+        tier,
+        billingPeriod,
+      }
+    });
+
+    await logAction({
+      action: 'payment.initiate',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'payment',
+      userId,
+      userName: email || userId,
+      userEmail: email || '',
+      userRole: 'member',
+      targetId: payment.id,
+      targetType: 'payment',
+      description: `Mobile money payment initiated for ${tier} (ZMW ${amount})`,
+      metadata: { externalRef, accountNumber },
+      severity: 'info',
+    });
+
+    res.json({
+      payment,
+      provider: { referenceId: externalRef },
+      message: 'Payment prompt sent. Approve it on your phone.',
+    });
+  } catch (err) {
+    console.error('Mobile money initiation error:', err);
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to initiate mobile money payment' });
+  }
+});
+
+app.get('/api/payments/mobile-money/status', authenticateToken, async (req, res) => {
+  try {
+    const { referenceId } = req.query;
+    if (!referenceId) return res.status(400).json({ error: 'referenceId is required' });
+
+    assertPrimePayConfigured();
+
+    const primePayStatus = await fetchCollectionStatus(String(referenceId), PRIMEPAY_API_KEY);
+
+    const payment = await prisma.payment.findFirst({ where: { transactionId: String(referenceId) } });
+
+    if (!primePayStatus) {
+      return res.json({ referenceId, status: 'pending', provider: null });
+    }
+
+    const internalStatus = mapCollectionStatus(primePayStatus.final_status);
+
+    if (payment && payment.status !== internalStatus) {
+      await prisma.payment.update({ where: { id: payment.id }, data: { status: internalStatus } });
+
+      if (internalStatus === 'completed' && payment.tier && payment.billingPeriod && !payment.subscriptionId) {
+        try {
+          await activateSubscription(payment.userId, payment.tier, payment.billingPeriod, payment.id);
+        } catch (err) {
+          console.error('Subscription activation failed:', err);
+        }
+      }
+    }
+
+    res.json({
+      referenceId,
+      status: internalStatus,
+      provider: primePayStatus,
+    });
+  } catch (err) {
+    console.error('Mobile money status error:', err);
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to fetch payment status' });
+  }
+});
+
+// PrimePay mobile money callback (registered with PrimePay during onboarding)
+app.post('/api/payments/mobile-money/callback', async (req, res) => {
+  try {
+    const data = req.body as PrimePayCallbackPayload;
+    if (data.username !== PRIMEPAY_CALLBACK_USERNAME || data.password !== PRIMEPAY_CALLBACK_PASSWORD) {
+      return res.status(401).json({ error: 'Invalid callback credentials' });
+    }
+    const externalRef = data.order_id;
+    if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
+
+    const internalStatus = mapCollectionStatus(data.final_status);
+
+    const payment = await prisma.payment.findFirst({ where: { transactionId: externalRef } });
+    if (payment) {
+      await prisma.payment.update({ where: { id: payment.id }, data: { status: internalStatus } });
+
+      if (internalStatus === 'completed' && payment.tier && payment.billingPeriod && !payment.subscriptionId) {
+        try {
+          await activateSubscription(payment.userId, payment.tier, payment.billingPeriod, payment.id);
+        } catch (err) {
+          console.error('Subscription activation from callback failed:', err);
+        }
+      }
+    }
+
+    res.status(200).json({ received: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ─── PrimePay Card Payments ─────────────────────────────────────────────────
+
+app.post('/api/payments/initiate-card', authenticateToken, paymentLimiter, async (req, res) => {
+  try {
+    const {
+      userId, email, firstName, lastName, phone, address,
+      membershipTier, cardNumber, expirationMonth, expirationYear, cvn,
+    } = req.body as {
+      userId: string; email: string; firstName: string; lastName: string;
+      phone: string; address?: string; membershipTier: string;
+      cardNumber: string; expirationMonth: string; expirationYear: string; cvn: string;
+    };
+
+    if (!userId || !email || !firstName || !lastName || !membershipTier || !cardNumber || !expirationMonth || !expirationYear || !cvn) {
+      return res.status(400).json({ error: 'Missing required card payment fields' });
+    }
+
+    assertPrimePayConfigured();
+
+    const tierFee = await getTierFeeFromDb(membershipTier);
+    if (!tierFee) return res.status(400).json({ error: 'Invalid or inactive membership tier' });
+
+    const allowed = await assertTierAllowedForUser(userId, membershipTier);
+    if (!allowed.allowed) return res.status(allowed.status).json({ error: allowed.error });
+
+    // Associate members pay half the category fee.
+    const cardAssociateUser = await prisma.user.findUnique({ where: { id: userId }, select: { isAssociate: true } });
+    const cardExpectedAmount = cardAssociateUser?.isAssociate ? tierFee.price / 2 : tierFee.price;
+    const externalRef = `MISA-CARD-${userId.slice(0, 8)}-${Date.now()}`;
+    const redirectUrl = `${APP_BASE_URL}/dashboard?tab=subscription&payment_ref=${externalRef}`;
+
+    const cardResponse = await initiateCardPayment(
+      {
+        first_name: firstName,
+        last_name: lastName,
+        email,
+        phone_number: phone.replace(/\D/g, '').replace(/^0/, '260'),
+        address: address || 'Zambia',
+        external_ref: externalRef,
+        narration: `MISA ${tierFee.name} - Annual Membership`,
+        currency: 'ZMW',
+        amount: cardExpectedAmount.toString(),
+        card_number: cardNumber.replace(/\s/g, ''),
+        expiration_month: expirationMonth,
+        expiration_year: expirationYear,
+        cvn,
+        redirect_url: redirectUrl,
+      },
+      PRIMEPAY_API_KEY
+    );
+
+    const payment = await prisma.payment.create({
+      data: {
+        id: uuidv4(),
+        userId,
+        amount: cardExpectedAmount,
+        currency: 'ZMW',
+        status: 'pending',
+        paymentMethod: 'Card',
+        transactionId: externalRef,
+        description: `${tierFee.name} - Annual Membership`,
+        tier: membershipTier,
+        billingPeriod: 'yearly',
+      }
+    });
+
+    await logAction({
+      action: 'payment.initiate',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      category: 'payment',
+      userId,
+      userEmail: email,
+      userRole: 'member',
+      targetId: payment.id,
+      targetType: 'payment',
+      userName: `${firstName} ${lastName}`,
+      description: `Card payment initiated for ${tierFee.name} (ZMW ${tierFee.price})`,
+      metadata: { externalRef },
+      severity: 'info',
+    });
+
+    res.json({
+      payment,
+      redirectUrl: cardResponse.redirect_url,
+      externalRef,
+      amount: tierFee.price,
+      currency: 'ZMW',
+    });
+  } catch (err) {
+    console.error('Card payment initiation error:', err);
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to initiate card payment' });
+  }
+});
+
+// PrimePay card payment callback (registered with PrimePay during onboarding)
+app.post('/api/payments/card/callback', async (req, res) => {
+  try {
+    const data = req.body as PrimePayCallbackPayload;
+    if (data.username !== PRIMEPAY_CALLBACK_USERNAME || data.password !== PRIMEPAY_CALLBACK_PASSWORD) {
+      return res.status(401).json({ error: 'Invalid callback credentials' });
+    }
+    const externalRef = data.order_id;
+    if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
+
+    const internalStatus = data.final_status === 300 ? 'completed' : 'failed';
+
+    const payment = await prisma.payment.findFirst({ where: { transactionId: externalRef } });
+    if (payment) {
+      await prisma.payment.update({ where: { id: payment.id }, data: { status: internalStatus } });
+
+      if (internalStatus === 'completed' && payment.tier && !payment.subscriptionId) {
+        try {
+          await activateSubscription(payment.userId, payment.tier, payment.billingPeriod || 'yearly', payment.id);
+        } catch (err) {
+          console.error('Subscription activation from card callback failed:', err);
+        }
+      }
+    }
+
+    res.status(200).json({ received: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Handle redirect back from PrimePay card payment page
+app.get('/api/payments/card/return', async (req, res) => {
+  try {
+    const { external_ref, status } = req.query;
+    if (!external_ref) {
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&error=missing_ref`);
+    }
+
+    // SECURITY: never trust the URL status param to activate a paid membership.
+    // Verify the real status server-side with PrimePay before any activation.
+    const payment = await prisma.payment.findFirst({ where: { transactionId: String(external_ref) } });
+    if (!payment) {
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&error=unknown_ref`);
+    }
+
+    // If a trusted callback already completed this payment, just reflect it.
+    if (payment.status === 'completed') {
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&payment=success`);
+    }
+
+    let verified = false;
+    try {
+      const statusResp = await fetchCollectionStatus(String(external_ref), PRIMEPAY_API_KEY);
+      verified = !!statusResp && Number(statusResp.final_status) === 300;
+    } catch (e) {
+      console.error('PrimePay return verification failed:', e);
+      // Do not activate on verification error; let the callback settle it.
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&payment=pending`);
+    }
+
+    if (verified) {
+      await prisma.payment.update({ where: { id: payment.id }, data: { status: 'completed' } });
+      if (payment.tier && !payment.subscriptionId) {
+        try {
+          await activateSubscription(payment.userId, payment.tier, payment.billingPeriod || 'yearly', payment.id);
+        } catch (err) {
+          console.error('Subscription activation on return failed:', err);
+        }
+      }
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&payment=success`);
+    }
+
+    return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&payment=failed`);
+  } catch (err) {
+    res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&error=server_error`);
+  }
+});
+
+app.get('/api/certificates/current', authenticateToken, async (req, res) => {
+  try {
+    const { userId } = req.query;
+    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+
+    const { activeSubscription } = await syncMembershipAccessState(String(userId));
+    if (!activeSubscription) return res.json(null);
+
+    let certificate = await prisma.document.findFirst({
+      where: {
+        userId: String(userId),
+        type: 'certificate',
+        status: 'verified',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }]
+      },
+      orderBy: { uploadedAt: 'desc' }
+    });
+
+    if (!certificate) {
+      certificate = await upsertMembershipCertificate(String(userId), activeSubscription.endDate);
+    }
+
+    res.json(certificate);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/certificates/issue', requireAdmin, async (req, res) => {
+  try {
+    const { userId } = req.body as { userId?: string };
+    if (!userId) return res.status(400).json({ error: 'User ID is required' });
+
+    const { activeSubscription } = await syncMembershipAccessState(String(userId));
+    if (!activeSubscription) {
+      return res.status(400).json({ error: 'Cannot issue certificate without an active subscription' });
+    }
+
+    const certificate = await upsertMembershipCertificate(String(userId), activeSubscription.endDate);
+    res.json(certificate);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Backup & Disaster Recovery API
+// ─── Real database backups (mysqldump) ──────────────────────────────────────
+const BACKUP_DIR = '/home/misamembership/db-backups';
+
+function parseDbUrl() {
+  const url = process.env.DATABASE_URL || '';
+  const m = url.match(/mysql:\/\/([^:]+):([^@]+)@([^:]+):(\d+)\/([^?]+)/);
+  if (!m) throw new Error('Could not parse DATABASE_URL');
+  return { user: m[1], password: m[2], host: m[3], port: m[4], database: m[5] };
+}
+
+function humanSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+// ensure a single "Manual Backups" config exists to satisfy the FK, return its id
+async function getManualBackupConfigId(): Promise<string> {
+  let cfg = await prisma.backupconfig.findFirst({ where: { name: 'Manual Backups' } });
+  if (!cfg) {
+    cfg = await prisma.backupconfig.create({
+      data: {
+        id: uuidv4(), name: 'Manual Backups', type: 'full', frequency: 'manual',
+        retentionDays: 365, enabled: true, storageLocation: BACKUP_DIR,
+        compressionEnabled: false, encryptionEnabled: false, nextRun: null,
+      },
+    });
+  }
+  return cfg.id;
+}
+
+// POST run a real full-database backup now
+app.post('/api/backup/run', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const admin = (req as any).user;
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const db = parseDbUrl();
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `misamdb_${ts}.sql`;
+    const filepath = path.join(BACKUP_DIR, filename);
+    const configId = await getManualBackupConfigId();
+    const started = Date.now();
+
+    await new Promise<void>((resolve, reject) => {
+      const out = fs.createWriteStream(filepath);
+      const child = execFile(
+        'mysqldump',
+        ['-h', db.host, '-P', db.port, '-u', db.user, db.database],
+        { env: { ...process.env, MYSQL_PWD: db.password }, maxBuffer: 1024 * 1024 * 512 }
+      );
+      child.stdout?.pipe(out);
+      let errBuf = '';
+      child.stderr?.on('data', (d) => { errBuf += d.toString(); });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        out.close();
+        if (code === 0) resolve();
+        else reject(new Error(errBuf || `mysqldump exited ${code}`));
+      });
+    });
+
+    const stat = fs.statSync(filepath);
+    const durationSec = Math.round((Date.now() - started) / 1000);
+    const record = await prisma.backup.create({
+      data: {
+        id: uuidv4(), configId, configName: 'Manual Backups', type: 'full',
+        status: 'completed', size: stat.size, sizeFormatted: humanSize(stat.size),
+        duration: durationSec, completedAt: new Date(), storageLocation: filepath,
+        compressed: false, encrypted: false, createdBy: admin?.id || 'admin',
+      },
+    });
+
+    // record last-backup time for the weekly reminder
+    await prisma.systemconfig.upsert({
+      where: { key: 'backup_last_run' },
+      update: { value: new Date().toISOString(), updatedBy: admin?.id || null },
+      create: { id: uuidv4(), key: 'backup_last_run', value: new Date().toISOString(), updatedAt: new Date() },
+    });
+
+    await logAction({
+      action: 'backup.run', category: 'system',
+      userId: admin?.id || 'system', userName: 'Administrator',
+      userEmail: admin?.email || '', userRole: 'admin',
+      description: `Database backup created (${humanSize(stat.size)})`,
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
+    });
+
+    res.json(record);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// GET list of real backups (completed, from the manual config), newest first
+app.get('/api/backup/list', requireAdmin, async (_req, res) => {
+  try {
+    const rows = await prisma.backup.findMany({
+      where: { configName: 'Manual Backups' },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    // annotate with whether the file still exists on disk
+    const list = rows.map((b) => ({
+      id: b.id, sizeFormatted: b.sizeFormatted, size: b.size,
+      createdAt: b.createdAt, status: b.status, duration: b.duration,
+      fileExists: !!b.storageLocation && fs.existsSync(b.storageLocation),
+      filename: b.storageLocation ? path.basename(b.storageLocation) : null,
+    }));
+    // reminder info
+    const last = await prisma.systemconfig.findUnique({ where: { key: 'backup_last_run' } });
+    const reminderCfg = await prisma.systemconfig.findUnique({ where: { key: 'backup_reminder_enabled' } });
+    const lastRun = last?.value || null;
+    const daysSince = lastRun ? Math.floor((Date.now() - new Date(lastRun).getTime()) / 86400000) : null;
+    res.json({
+      backups: list,
+      lastRun,
+      daysSinceLastBackup: daysSince,
+      reminderEnabled: reminderCfg ? reminderCfg.value === 'true' : true,
+      reminderDue: (reminderCfg ? reminderCfg.value === 'true' : true) && (daysSince === null || daysSince >= 7),
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// GET download a real backup file
+app.get('/api/backup/download-file/:id', requireAdmin, async (req, res) => {
+  try {
+    const b = await prisma.backup.findUnique({ where: { id: req.params.id } });
+    if (!b || !b.storageLocation || !fs.existsSync(b.storageLocation)) {
+      return res.status(404).json({ error: 'Backup file not found' });
+    }
+    res.download(b.storageLocation, path.basename(b.storageLocation));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// PUT toggle the weekly backup reminder
+app.put('/api/backup/reminder', requireAdmin, async (req, res) => {
+  try {
+    const enabled = req.body?.enabled === true;
+    await prisma.systemconfig.upsert({
+      where: { key: 'backup_reminder_enabled' },
+      update: { value: enabled ? 'true' : 'false' },
+      create: { id: uuidv4(), key: 'backup_reminder_enabled', value: enabled ? 'true' : 'false', updatedAt: new Date() },
+    });
+    res.json({ success: true, enabled });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/configs', requireAdmin, async (_req, res) => {
+  try {
+    await ensureBackupDefaults();
+    const configs = await prisma.backupconfig.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    res.json(configs);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/backup/configs', requireAdmin, async (req, res) => {
+  try {
+    const {
+      name,
+      type,
+      frequency,
+      retentionDays,
+      enabled,
+      storageLocation,
+      compressionEnabled,
+      encryptionEnabled
+    } = req.body as Partial<{
+      name: string;
+      type: string;
+      frequency: string;
+      retentionDays: number;
+      enabled: boolean;
+      storageLocation: string;
+      compressionEnabled: boolean;
+      encryptionEnabled: boolean;
+    }>;
+
+    if (!name || !type || !frequency || !retentionDays || !storageLocation) {
+      return res.status(400).json({ error: 'name, type, frequency, retentionDays and storageLocation are required' });
+    }
+
+    const config = await prisma.backupconfig.create({
+      data: {
+        id: uuidv4(),
+        name,
+        type: String(type).toLowerCase(),
+        frequency: String(frequency).toLowerCase(),
+        retentionDays: Number(retentionDays),
+        enabled: enabled ?? true,
+        storageLocation,
+        compressionEnabled: compressionEnabled ?? true,
+        encryptionEnabled: encryptionEnabled ?? true,
+        nextRun: computeNextRun(String(frequency))
+      }
+    });
+    res.json(config);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.patch('/api/backup/configs/:id', requireAdmin, async (req, res) => {
+  try {
+    const existing = await prisma.backupconfig.findUnique({
+      where: { id: req.params.id }
+    });
+    if (!existing) return res.status(404).json({ error: 'Backup configuration not found' });
+
+    const updates = req.body as Partial<{
+      name: string;
+      type: string;
+      frequency: string;
+      retentionDays: number;
+      enabled: boolean;
+      storageLocation: string;
+      compressionEnabled: boolean;
+      encryptionEnabled: boolean;
+      lastRun: string | null;
+      nextRun: string | null;
+    }>;
+
+    const updated = await prisma.backupconfig.update({
+      where: { id: req.params.id },
+      data: {
+        ...(updates.name !== undefined ? { name: updates.name } : {}),
+        ...(updates.type !== undefined ? { type: String(updates.type).toLowerCase() } : {}),
+        ...(updates.frequency !== undefined ? { frequency: String(updates.frequency).toLowerCase() } : {}),
+        ...(updates.retentionDays !== undefined ? { retentionDays: Number(updates.retentionDays) } : {}),
+        ...(updates.enabled !== undefined ? { enabled: Boolean(updates.enabled) } : {}),
+        ...(updates.storageLocation !== undefined ? { storageLocation: updates.storageLocation } : {}),
+        ...(updates.compressionEnabled !== undefined ? { compressionEnabled: Boolean(updates.compressionEnabled) } : {}),
+        ...(updates.encryptionEnabled !== undefined ? { encryptionEnabled: Boolean(updates.encryptionEnabled) } : {}),
+        ...(updates.lastRun !== undefined ? { lastRun: updates.lastRun ? new Date(updates.lastRun) : null } : {}),
+        ...(updates.nextRun !== undefined ? { nextRun: updates.nextRun ? new Date(updates.nextRun) : null } : {})
+      }
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/backup/configs/:id', requireAdmin, async (req, res) => {
+  try {
+    const backupCount = await prisma.backup.count({ where: { configId: req.params.id } });
+    if (backupCount > 0) {
+      return res.status(400).json({ error: 'Cannot delete configuration with existing backups' });
+    }
+
+    await prisma.backupconfig.delete({ where: { id: req.params.id } });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/backups', requireAdmin, async (req, res) => {
+  try {
+    await ensureBackupDefaults();
+    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
+    const backups = await prisma.backup.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit
+    });
+    res.json(backups);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/backup/backups', requireAdmin, async (req, res) => {
+  try {
+    await ensureBackupDefaults();
+    const { configId, type } = req.body as { configId?: string; type?: string };
+    if (!configId || !type) {
+      return res.status(400).json({ error: 'configId and type are required' });
+    }
+
+    const config = await prisma.backupconfig.findUnique({ where: { id: configId } });
+    if (!config) return res.status(404).json({ error: 'Backup configuration not found' });
+
+    const normalizedType = String(type).toLowerCase();
+    const size = normalizedType === 'full' ? 1024 * 1024 * 500 : 1024 * 1024 * 50;
+    const duration = normalizedType === 'full' ? 1800 : 300;
+    const completedAt = new Date();
+
+    const backup = await prisma.backup.create({
+      data: {
+        id: uuidv4(),
+        configId: config.id,
+        configName: config.name,
+        type: normalizedType,
+        status: 'completed',
+        size,
+        sizeFormatted: formatFileSize(size),
+        duration,
+        storageLocation: config.storageLocation,
+        compressed: config.compressionEnabled,
+        encrypted: config.encryptionEnabled,
+        createdBy: 'system',
+        completedAt
+      }
+    });
+
+    await prisma.restorepoint.create({
+      data: {
+        id: uuidv4(),
+        backupId: backup.id,
+        name: `${config.name} - ${completedAt.toLocaleString()}`,
+        createdAt: completedAt,
+        size: backup.size,
+        sizeFormatted: backup.sizeFormatted,
+        type: backup.type,
+        status: 'available'
+      }
+    });
+
+    await prisma.backupconfig.update({
+      where: { id: config.id },
+      data: {
+        lastRun: completedAt,
+        nextRun: computeNextRun(config.frequency, completedAt)
+      }
+    });
+
+    res.json(backup);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/backup/backups/:id/cancel', requireAdmin, async (req, res) => {
+  try {
+    const backup = await prisma.backup.findUnique({ where: { id: req.params.id } });
+    if (!backup) return res.status(404).json({ error: 'Backup not found' });
+
+    if (backup.status !== 'in_progress') {
+      return res.json({ success: true, backup });
+    }
+
+    const updated = await prisma.backup.update({
+      where: { id: backup.id },
+      data: {
+        status: 'failed',
+        errorMessage: 'Cancelled by user',
+        completedAt: new Date()
+      }
+    });
+    res.json({ success: true, backup: updated });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/backups/:id/download', requireAdmin, async (req, res) => {
+  try {
+    const backup = await prisma.backup.findUnique({ where: { id: req.params.id } });
+    if (!backup) return res.status(404).json({ error: 'Backup not found' });
+    if (backup.status !== 'completed') {
+      return res.status(400).json({ error: 'Backup is not completed yet' });
+    }
+
+    res.json({
+      backupId: backup.id,
+      createdAt: backup.createdAt,
+      completedAt: backup.completedAt,
+      configName: backup.configName,
+      type: backup.type,
+      size: backup.sizeFormatted,
+      storageLocation: backup.storageLocation
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/restore-points', requireAdmin, async (_req, res) => {
+  try {
+    const points = await prisma.restorepoint.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    res.json(points);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/backup/restore/:restorePointId', requireAdmin, async (req, res) => {
+  try {
+    const point = await prisma.restorepoint.findUnique({
+      where: { id: req.params.restorePointId }
+    });
+    if (!point) return res.status(404).json({ error: 'Restore point not found' });
+    if (point.status !== 'available') {
+      return res.status(400).json({ error: 'Restore point is not available' });
+    }
+
+    const sourceBackup = await prisma.backup.findUnique({ where: { id: point.backupId } });
+    if (!sourceBackup || sourceBackup.status !== 'completed') {
+      return res.status(400).json({ error: 'Source backup is not restorable' });
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/dr-plans', requireAdmin, async (_req, res) => {
+  try {
+    await ensureBackupDefaults();
+    const plans = await prisma.disasterrecoveryplan.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    res.json(plans);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.patch('/api/backup/dr-plans/:id', requireAdmin, async (req, res) => {
+  try {
+    const existing = await prisma.disasterrecoveryplan.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json({ error: 'Disaster recovery plan not found' });
+
+    const updates = req.body as Partial<{
+      name: string;
+      description: string;
+      rto: number;
+      rpo: number;
+      enabled: boolean;
+      lastTested: string | null;
+      nextTest: string | null;
+      testStatus: string;
+    }>;
+
+    const updated = await prisma.disasterrecoveryplan.update({
+      where: { id: req.params.id },
+      data: {
+        ...(updates.name !== undefined ? { name: updates.name } : {}),
+        ...(updates.description !== undefined ? { description: updates.description } : {}),
+        ...(updates.rto !== undefined ? { rto: Number(updates.rto) } : {}),
+        ...(updates.rpo !== undefined ? { rpo: Number(updates.rpo) } : {}),
+        ...(updates.enabled !== undefined ? { enabled: Boolean(updates.enabled) } : {}),
+        ...(updates.lastTested !== undefined ? { lastTested: updates.lastTested ? new Date(updates.lastTested) : null } : {}),
+        ...(updates.nextTest !== undefined ? { nextTest: updates.nextTest ? new Date(updates.nextTest) : null } : {}),
+        ...(updates.testStatus !== undefined ? { testStatus: String(updates.testStatus) } : {})
+      }
+    });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/backup/dr-plans/:id/test', requireAdmin, async (req, res) => {
+  try {
+    const plan = await prisma.disasterrecoveryplan.findUnique({ where: { id: req.params.id } });
+    if (!plan) return res.status(404).json({ error: 'Disaster recovery plan not found' });
+
+    const now = new Date();
+    const updated = await prisma.disasterrecoveryplan.update({
+      where: { id: plan.id },
+      data: {
+        lastTested: now,
+        nextTest: computeNextRun('monthly', now),
+        testStatus: 'passed'
+      }
+    });
+    res.json({ success: true, plan: updated });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/backup/health', requireAdmin, async (_req, res) => {
+  try {
+    const backups = await prisma.backup.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
+    const successfulBackups = backups.filter((backup) => backup.status === 'completed');
+    const failedBackups = backups.filter((backup) => backup.status === 'failed');
+    const totalSize = successfulBackups.reduce((sum, backup) => sum + backup.size, 0);
+
+    res.json({
+      totalBackups: backups.length,
+      successfulBackups: successfulBackups.length,
+      failedBackups: failedBackups.length,
+      lastBackup: successfulBackups[0]?.completedAt || null,
+      averageBackupSize:
+        successfulBackups.length > 0
+          ? formatFileSize(totalSize / successfulBackups.length)
+          : '0 Bytes',
+      totalStorageUsed: totalSize > 0 ? formatFileSize(totalSize) : '0 Bytes'
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Announcements API
+
+// ==================== MEMBERSHIP CONFIG ====================
+
+const DEFAULT_TIERS = [
+  { tier: 'bronze', name: 'Bronze', price: 200, billingPeriod: 'yearly', features: JSON.stringify(['Under 5 years experience with MISA Zambia','Member directory access','Basic event registration','Email notifications','Community forum access','Access to legal defense fund','Networking with local and international bodies']) },
+  { tier: 'silver', name: 'Silver', price: 300, billingPeriod: 'yearly', features: JSON.stringify(['5-9 years experience with MISA Zambia','All Bronze features','Priority event registration','Monthly newsletter','Discount on workshops','Member badge','Voting rights at AGM']) },
+  { tier: 'gold',   name: 'Gold',   price: 500, billingPeriod: 'yearly', features: JSON.stringify(['More than 10 years experience with MISA Zambia','All Silver features','Exclusive events access','1-on-1 mentorship','Premium support','Annual conference ticket','NGC election eligibility']) },
+  { tier: 'student', name: 'Student', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For journalism/media studies students','Must be endorsed by institution','Student networking events','Mentorship programs','Internship opportunities','Educational resources','Access to legal defense fund']) },
+  { tier: 'institutional', name: 'Institutional', price: 2000, billingPeriod: 'yearly', features: JSON.stringify(['For media houses: radio, newspapers, online publishers','State-owned media houses are not eligible','Corporate branding','Advisory services','Partner networking events','Unlimited team member access']) },
+  { tier: 'associate', name: 'Associate', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For media training institutions and journalists associations','Organisations sharing MISA Zambia values','Access to MISA events','Digital membership card']) },
+];
+
+async function ensureDefaultTiers() {
+  for (const t of DEFAULT_TIERS) {
+    await (prisma as any).membershipconfig.upsert({
+      where: { tier: t.tier },
+      update: {},
+      create: { id: uuidv4(), ...t, updatedAt: new Date() }
+    });
+  }
+}
+ensureDefaultTiers();
+
+// GET all membership tiers config (public)
+// Certificate signatory configuration
+app.get('/api/config/certificate', async (_req, res) => {
+  try {
+    const rows = await prisma.systemconfig.findMany({ where: { key: { startsWith: 'cert_' } } });
+    const cfg: Record<string, string> = {};
+    for (const r of rows) cfg[r.key] = r.value;
+    res.json({
+      signatory1Name:   cfg['cert_signatory_1_name']   || 'Austin Kayanda',
+      signatory1Title:  cfg['cert_signatory_1_title']  || 'National Director',
+      signatory1Script: cfg['cert_signatory_1_script'] || 'Kayanda',
+      signatory2Name:   cfg['cert_signatory_2_name']   || 'Dyson Goma',
+      signatory2Title:  cfg['cert_signatory_2_title']  || 'Chairperson-Membership Committee',
+      signatory2Script: cfg['cert_signatory_2_script'] || 'Dyson Goma',
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/config/certificate', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const admin = (req as any).user;
+    const map: Record<string, string> = {
+      signatory1Name:   'cert_signatory_1_name',
+      signatory1Title:  'cert_signatory_1_title',
+      signatory1Script: 'cert_signatory_1_script',
+      signatory2Name:   'cert_signatory_2_name',
+      signatory2Title:  'cert_signatory_2_title',
+      signatory2Script: 'cert_signatory_2_script',
+    };
+    const updates: Array<Promise<unknown>> = [];
+    for (const [field, key] of Object.entries(map)) {
+      if (typeof req.body[field] === 'string') {
+        updates.push(prisma.systemconfig.upsert({
+          where: { key },
+          update: { value: req.body[field], updatedBy: admin?.id || null },
+          create: { id: uuidv4(), key, value: req.body[field], updatedAt: new Date(), updatedBy: admin?.id || null },
+        }));
+      }
+    }
+    await Promise.all(updates);
+    await logAction({
+      action: 'config.certificate.updated',
+      category: 'system',
+      userId: admin?.id || 'system',
+      userName: 'Administrator',
+      userEmail: admin?.email || '',
+      userRole: 'admin',
+      description: 'Certificate signatories updated',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      severity: 'info',
+    });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/membership-config', async (_req, res) => {
+  try {
+    const tiers = await (prisma as any).membershipconfig.findMany({ orderBy: { price: 'asc' } });
+    const result = tiers.map((t: any) => ({ ...t, features: JSON.parse(t.features) }));
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch membership config' });
+  }
+});
+
+// PUT update a tier (admin only)
+app.put('/api/membership-config/:tier', requireAdmin, async (req: any, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    const { tier } = req.params;
+    const { name, price, billingPeriod, features, isActive } = req.body;
+    const updated = await (prisma as any).membershipconfig.update({
+      where: { tier },
+      data: {
+        ...(name !== undefined && { name }),
+        ...(price !== undefined && { price: parseFloat(price) }),
+        ...(billingPeriod !== undefined && { billingPeriod }),
+        ...(features !== undefined && { features: JSON.stringify(features) }),
+        ...(isActive !== undefined && { isActive }),
+        updatedAt: new Date(),
+        updatedBy: req.user.id
+      }
+    });
+    res.json({ ...updated, features: JSON.parse(updated.features) });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update tier' });
+  }
+});
+
+// POST add new tier (admin only)
+app.post('/api/membership-config', requireAdmin, async (req: any, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    const { tier, name, price, billingPeriod, features } = req.body;
+    if (!tier || !name || price === undefined) return res.status(400).json({ error: 'tier, name and price are required' });
+    const created = await (prisma as any).membershipconfig.create({
+      data: { id: uuidv4(), tier, name, price: parseFloat(price), billingPeriod: billingPeriod || 'yearly', features: JSON.stringify(features || []), updatedAt: new Date(), updatedBy: req.user.id }
+    });
+    res.json({ ...created, features: JSON.parse(created.features) });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to create tier' });
+  }
+});
+
+// DELETE a tier (admin only)
+app.delete('/api/membership-config/:tier', requireAdmin, async (req: any, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    await (prisma as any).membershipconfig.delete({ where: { tier: req.params.tier } });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete tier' });
+  }
+});
+
+app.get('/api/announcements', async (req, res) => {
+  try {
+    const { target, userId } = req.query;
+    
+    let filter: Prisma.announcementWhereInput = {};
+    
+    if (userId) {
+      // For a specific user, show announcements that are:
+      // 1. Sent to 'all'
+      // 2. Sent to their specific category (individual/institutional)
+      // 3. Specifically targeted to them via announcementrecipient
+      const user = await prisma.user.findUnique({
+        where: { id: String(userId) },
+        select: { membershipCategory: true, membershipTier: true, membershipStatus: true }
+      });
+
+      const isActiveMember = user?.membershipStatus === 'active';
+      const broadcastTargets: string[] = [];
+      if (isActiveMember) {
+        broadcastTargets.push('all');
+        if (user?.membershipCategory) broadcastTargets.push(user.membershipCategory);
+        if (user?.membershipTier === 'student') broadcastTargets.push('student');
+      }
+      filter = {
+        OR: [
+          ...(broadcastTargets.length ? [{ target: { in: broadcastTargets } }] : []),
+          { recipients: { some: { userId: String(userId) } } }
+        ]
+      };
+    } else if (target) {
+      filter = { target: String(target) };
+    }
+    
+    const announcements = await prisma.announcement.findMany({
+      where: filter,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        sender: {
+          select: { firstName: true, lastName: true, avatar: true }
+        }
+      }
+    });
+    res.json(announcements);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/announcements', requireAdmin, async (req, res) => {
+  try {
+    const { title, content, target, senderId, recipientIds } = req.body;
+    if (!title || !content) {
+      return res.status(400).json({ error: 'Title and content are required' });
+    }
+
+    const announcementId = uuidv4();
+    const newAnnouncement = await prisma.announcement.create({
+      data: {
+        id: announcementId,
+        title,
+        content,
+        target: target || 'all',
+        senderId: senderId || null,
+        ...(target === 'custom' && recipientIds && Array.isArray(recipientIds) ? {
+          recipients: {
+            create: recipientIds.map((uid: string) => ({
+              id: uuidv4(),
+              userId: uid
+            }))
+          }
+        } : {})
+      },
+      include: {
+        recipients: true
+      }
+    });
+
+    // Email the targeted audience (non-blocking; skipped if SMTP not configured).
+    try {
+      let audience: Array<{ email: string; firstName: string; lastName: string }> = [];
+      if (target === 'custom' && Array.isArray(recipientIds) && recipientIds.length) {
+        audience = await prisma.user.findMany({
+          where: { id: { in: recipientIds } },
+          select: { email: true, firstName: true, lastName: true },
+        });
+      } else if (target === 'all') {
+        audience = await prisma.user.findMany({
+          where: { membershipStatus: 'active', role: 'member' },
+          select: { email: true, firstName: true, lastName: true },
+        });
+      } else if (target === 'student') {
+        audience = await prisma.user.findMany({
+          where: { membershipStatus: 'active', role: 'member', membershipTier: 'student' },
+          select: { email: true, firstName: true, lastName: true },
+        });
+      } else if (target === 'individual' || target === 'institutional') {
+        audience = await prisma.user.findMany({
+          where: { membershipStatus: 'active', role: 'member', membershipCategory: target },
+          select: { email: true, firstName: true, lastName: true },
+        });
+      }
+      for (const m of audience) {
+        if (m.email) {
+          const e = announcementEmail(`${m.firstName} ${m.lastName}`, title, content);
+          sendEmail(m.email, e.subject, e.html).catch(() => {});
+        }
+      }
+    } catch (mailErr) {
+      console.error('[announcement] email dispatch error (non-blocking):', mailErr);
+    }
+
+    res.json(newAnnouncement);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/announcements/:id', requireAdmin, async (req, res) => {
+  try {
+    await prisma.announcement.delete({
+      where: { id: req.params.id }
+    });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// Audit Logs API
+app.get(['/api/audit', '/api/audit-logs'], requireAdmin, async (req, res) => {
+  try {
+    const { category, severity, search, startDate, endDate, userId, limit = 100 } = req.query;
+    
+    const filter: Prisma.auditlogWhereInput = {};
+    if (category && category !== 'all') filter.category = String(category);
+    if (severity && severity !== 'all') filter.severity = String(severity);
+    if (userId) filter.userId = String(userId);
+    
+    if (startDate || endDate) {
+      filter.timestamp = {};
+      if (startDate) filter.timestamp.gte = new Date(String(startDate));
+      if (endDate) filter.timestamp.lte = new Date(String(endDate));
+    }
+    
+    if (search) {
+      filter.OR = [
+        { description: { contains: String(search) } },
+        { userName: { contains: String(search) } },
+        { userEmail: { contains: String(search) } },
+        { targetName: { contains: String(search) } }
+      ];
+    }
+    
+    const logs = await prisma.auditlog.findMany({
+      where: filter,
+      orderBy: { timestamp: 'desc' },
+      take: Number.parseInt(String(limit), 10)
+    });
+    
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/audit', requireAdmin, async (req, res) => {
+  try {
+    const { 
+      action, category, userId, userName, userEmail, userRole, 
+      targetId, targetType, targetName, description, 
+      ipAddress, userAgent, metadata, severity 
+    } = req.body;
+    
+    if (!action || !category || !userId || !description) {
+      return res.status(400).json({ error: 'Missing required audit log fields' });
+    }
+    
+    const log = await prisma.auditlog.create({
+      data: {
+        id: uuidv4(),
+        action,
+        category,
+        userId,
+        userName,
+        userEmail,
+        userRole,
+        targetId,
+        targetType,
+        targetName,
+        description,
+        ipAddress: ipAddress || req.ip,
+        userAgent: userAgent || req.get('user-agent'),
+        metadata: metadata || {},
+        severity: severity || 'info',
+        timestamp: new Date()
+      }
+    });
+    
+    res.json(log);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/audit/summary', requireAdmin, async (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    const filter: Prisma.auditlogWhereInput = {};
+    
+    if (startDate || endDate) {
+      filter.timestamp = {};
+      if (startDate) filter.timestamp.gte = new Date(String(startDate));
+      if (endDate) filter.timestamp.lte = new Date(String(endDate));
+    }
+    
+    const logs = await prisma.auditlog.findMany({ where: filter });
+    
+    const actionsByCategory: Record<string, number> = {};
+    const actionsByAction: Record<string, number> = {};
+    const userActionCounts = new Map<string, { name: string; count: number }>();
+    
+    logs.forEach(log => {
+      actionsByCategory[log.category] = (actionsByCategory[log.category] || 0) + 1;
+      actionsByAction[log.action] = (actionsByAction[log.action] || 0) + 1;
+      
+      const userKey = log.userId || 'system';
+      if (!userActionCounts.has(userKey)) {
+        userActionCounts.set(userKey, { name: log.userName, count: 0 });
+      }
+      userActionCounts.get(userKey)!.count++;
+    });
+    
+    const topUsers = Array.from(userActionCounts.entries())
+      .map(([userId, data]) => ({
+        userId,
+        userName: data.name,
+        actionCount: data.count
+      }))
+      .sort((a, b) => b.actionCount - a.actionCount)
+      .slice(0, 10);
+      
+    res.json({
+      totalActions: logs.length,
+      uniqueUsers: userActionCounts.size,
+      actionsByCategory,
+      actionsByAction,
+      topUsers,
+      period: { start: startDate, end: endDate }
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/audit', requireAdmin, async (req, res) => {
+  try {
+    const { category, severity, startDate, endDate, userId } = req.query;
+    
+    const filter: Prisma.auditlogWhereInput = {};
+    if (category && category !== 'all') filter.category = String(category);
+    if (severity && severity !== 'all') filter.severity = String(severity);
+    if (userId) filter.userId = String(userId);
+    
+    if (startDate || endDate) {
+      filter.timestamp = {};
+      if (startDate) filter.timestamp.gte = new Date(String(startDate));
+      if (endDate) filter.timestamp.lte = new Date(String(endDate));
+    }
+    
+    const result = await prisma.auditlog.deleteMany({ where: filter });
+    res.json({ count: result.count });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Backend server running on port ${PORT}`);
+});
+

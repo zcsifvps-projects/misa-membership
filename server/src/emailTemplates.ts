@@ -1,0 +1,121 @@
+// Branded MISA Zambia email templates. Each returns { subject, html }.
+
+const APP_URL = process.env.APP_BASE_URL || 'https://misamembership.online';
+
+const shell = (heading: string, bodyHtml: string, cta?: { label: string; url: string }): string => `
+<div style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
+  <div style="max-width:560px;margin:0 auto;padding:24px;">
+    <div style="background:linear-gradient(90deg,#1e3a8a,#3b82f6);height:6px;border-radius:8px 8px 0 0;"></div>
+    <div style="background:#ffffff;padding:32px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;">
+      <h1 style="margin:0 0 8px;font-size:20px;color:#1e3a8a;">MISA Zambia</h1>
+      <p style="margin:0 0 24px;font-size:12px;color:#9ca3af;letter-spacing:1px;text-transform:uppercase;">Membership Platform</p>
+      <h2 style="margin:0 0 16px;font-size:18px;color:#111827;">${heading}</h2>
+      <div style="font-size:14px;color:#374151;line-height:1.6;">${bodyHtml}</div>
+      ${cta ? `<div style="margin:28px 0 8px;"><a href="${cta.url}" style="display:inline-block;background:#1e3a8a;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:14px;font-weight:bold;">${cta.label}</a></div>` : ''}
+      <hr style="border:none;border-top:1px solid #e5e7eb;margin:28px 0 16px;">
+      <p style="margin:0;font-size:12px;color:#9ca3af;">Media Institute of Southern Africa (MISA) Zambia Chapter. This is an automated message — please do not reply directly.</p>
+    </div>
+  </div>
+</div>`;
+
+export const welcomeEmail = (name: string) => ({
+  subject: 'Welcome to MISA Zambia',
+  html: shell(
+    `Welcome, ${name}`,
+    `<p>Thank you for registering with the MISA Zambia Membership Platform. Your account has been created.</p>
+     <p>The next step is to complete your membership application (KYC). Once submitted, our team will review it and let you know the outcome.</p>`,
+    { label: 'Go to your dashboard', url: `${APP_URL}/dashboard` }
+  ),
+});
+
+export const applicationApprovedEmail = (name: string) => ({
+  subject: 'Your MISA Zambia application has been approved',
+  html: shell(
+    `Good news, ${name}`,
+    `<p>Your membership application has been <strong>approved</strong>.</p>
+     <p>To activate your membership, please log in and complete payment of your membership fee. Once payment is confirmed, your certificate and Member ID will be issued.</p>`,
+    { label: 'Log in to pay', url: `${APP_URL}/dashboard` }
+  ),
+});
+
+export const applicationRejectedEmail = (name: string, reason?: string) => ({
+  subject: 'Update on your MISA Zambia application',
+  html: shell(
+    `Application update`,
+    `<p>Dear ${name},</p>
+     <p>After review, your membership application was not approved at this time.</p>
+     ${reason ? `<p style="background:#fef2f2;border-left:3px solid #dc2626;padding:10px 14px;color:#991b1b;">${reason}</p>` : ''}
+     <p>If you believe this was in error or would like to reapply, please contact the MISA Secretariat.</p>`
+  ),
+});
+
+export const infoRequestedEmail = (name: string, message?: string) => ({
+  subject: 'More information needed for your MISA Zambia application',
+  html: shell(
+    `We need a little more information`,
+    `<p>Dear ${name},</p>
+     <p>Our team has reviewed your application and needs some additional information before proceeding:</p>
+     ${message ? `<p style="background:#fffbeb;border-left:3px solid #d97706;padding:10px 14px;color:#92400e;">${message}</p>` : ''}
+     <p>Please log in and update your application.</p>`,
+    { label: 'Update my application', url: `${APP_URL}/dashboard` }
+  ),
+});
+
+export const paymentReceiptEmail = (name: string, tier: string, amount: number, memberNumber?: string) => ({
+  subject: 'Payment received — your MISA Zambia membership is active',
+  html: shell(
+    `Payment confirmed`,
+    `<p>Dear ${name},</p>
+     <p>We have received your membership payment. Your membership is now <strong>active</strong>.</p>
+     <table style="width:100%;font-size:14px;margin:16px 0;border-collapse:collapse;">
+       <tr><td style="padding:6px 0;color:#6b7280;">Membership tier</td><td style="padding:6px 0;text-align:right;font-weight:bold;text-transform:capitalize;">${tier}</td></tr>
+       <tr><td style="padding:6px 0;color:#6b7280;">Amount paid</td><td style="padding:6px 0;text-align:right;font-weight:bold;">ZMW ${amount}</td></tr>
+       ${memberNumber ? `<tr><td style="padding:6px 0;color:#6b7280;">Member ID</td><td style="padding:6px 0;text-align:right;font-weight:bold;color:#1e3a8a;">${memberNumber}</td></tr>` : ''}
+     </table>
+     <p>You can now download your official membership certificate from your dashboard.</p>`,
+    { label: 'View my certificate', url: `${APP_URL}/dashboard` }
+  ),
+});
+
+export const passwordResetEmail = (name: string, resetUrl: string) => ({
+  subject: 'Reset your MISA Zambia password',
+  html: shell(
+    `Password reset request`,
+    `<p>Dear ${name},</p>
+     <p>We received a request to reset your password. Click the button below to set a new one. This link expires in 1 hour.</p>
+     <p style="font-size:13px;color:#6b7280;">If you didn't request this, you can safely ignore this email.</p>`,
+    { label: 'Reset my password', url: resetUrl }
+  ),
+});
+
+export const memberInviteEmail = (name: string, setupUrl: string) => ({
+  subject: 'Your MISA Zambia membership account',
+  html: shell(
+    `Welcome to MISA Zambia, ${name}`,
+    `<p>An account has been created for you on the MISA Zambia Membership Platform by the Secretariat.</p>
+     <p>Please set your password using the button below to access your membership details and certificate. This link expires in 24 hours.</p>`,
+    { label: 'Set my password', url: setupUrl }
+  ),
+});
+
+export const announcementEmail = (name: string, title: string, content: string) => ({
+  subject: `MISA Zambia: ${title}`,
+  html: shell(
+    title,
+    `<p>Dear ${name},</p>
+     <div style="margin:12px 0;padding:12px 16px;background:#f9fafb;border-left:3px solid #1e3a8a;border-radius:4px;">${content.replace(/\n/g, '<br>')}</div>
+     <p style="font-size:13px;color:#6b7280;">You are receiving this because you are a MISA Zambia member.</p>`,
+    { label: 'Open your dashboard', url: process.env.APP_BASE_URL || 'https://misamembership.online' }
+  ),
+});
+
+export const applicationUnderReviewEmail = (name: string) => ({
+  subject: 'Your MISA Zambia application is under review',
+  html: shell(
+    'Your application is being reviewed',
+    `<p>Dear ${name},</p>
+     <p>Your membership application has been received and is now <strong>under review</strong> by the MISA Zambia Secretariat.</p>
+     <p>We'll let you know as soon as a decision is made. You can check your status anytime on your dashboard.</p>`,
+    { label: 'View my application', url: process.env.APP_BASE_URL || 'https://misamembership.online' }
+  ),
+});

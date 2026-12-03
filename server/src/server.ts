@@ -15,7 +15,7 @@ import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapColl
 import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
 import { sendEmail } from './mailer';
-import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail } from './emailTemplates';
+import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -87,6 +87,27 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
 };
 
 
+// ─── Set-password / invite helpers ───────────────────────────────────────────
+// Members added by an admin have no password. They get an emailed link (24h) to create one.
+// A short per-user cooldown stops repeated clicks / login attempts from spamming inboxes.
+// (In-memory: resets when the server restarts, which is fine for this purpose.)
+const authEmailLastSent = new Map<string, number>();
+const AUTH_EMAIL_COOLDOWN_MS = 2 * 60 * 1000;
+const authEmailCoolingDown = (userId: string): boolean => {
+  const last = authEmailLastSent.get(userId) || 0;
+  if (Date.now() - last < AUTH_EMAIL_COOLDOWN_MS) return true;
+  authEmailLastSent.set(userId, Date.now());
+  return false;
+};
+
+const sendSetPasswordInvite = async (user: { id: string; email: string; firstName: string; lastName: string }): Promise<void> => {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+  await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: expiry } });
+  const e = memberInviteEmail(`${user.firstName} ${user.lastName}`, `${APP_BASE_URL}/reset-password?token=${token}`);
+  sendEmail(user.email, e.subject, e.html).catch(() => {});
+};
+
 // Authentication routes
 // Forgot password — generates a reset token and emails a reset link.
 // Always returns success (does not reveal whether the email exists).
@@ -95,7 +116,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     const { email } = req.body as { email?: string };
     if (!email) return res.status(400).json({ error: 'Email is required' });
     const user = await prisma.user.findUnique({ where: { email: String(email).toLowerCase().trim() } });
-    if (user) {
+    if (user && !authEmailCoolingDown(user.id)) {
       const token = crypto.randomBytes(32).toString('hex');
       const expiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
       await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: expiry } });
@@ -111,25 +132,34 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 });
 
 // Reset password — validates the token + expiry, sets the new password.
-app.post('/api/auth/reset-password', async (req, res) => {
+// Used for both "forgot password" links and first-time "set your password" invites.
+// Only the NEWEST link works (one token per user), so an older email gets a clear message.
+const setOrResetPassword = async (req: express.Request, res: express.Response) => {
   try {
     const { token, password } = req.body as { token?: string; password?: string };
     if (!token || !password) return res.status(400).json({ error: 'Token and new password are required' });
     if (String(password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-    const user = await prisma.user.findFirst({
-      where: { resetToken: String(token), resetTokenExpiry: { gt: new Date() } },
-    });
-    if (!user) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
+    const user = await prisma.user.findFirst({ where: { resetToken: String(token) } });
+    if (!user) {
+      return res.status(400).json({
+        error: 'This link is no longer valid. If you received more than one email from us, use the link in the most recent one, or request a new link from the login page.',
+      });
+    }
+    if (!user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
+      return res.status(400).json({ error: 'This link has expired. Please request a new one from the login page ("Forgot password?").' });
+    }
     const hashed = await bcrypt.hash(String(password), 10);
     await prisma.user.update({
       where: { id: user.id },
       data: { password: hashed, resetToken: null, resetTokenExpiry: null },
     });
-    res.json({ success: true, message: 'Your password has been reset. You can now log in.' });
+    res.json({ success: true, message: 'Your password has been set. You can now log in.' });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
-});
+};
+app.post('/api/auth/reset-password', setOrResetPassword);
+app.post('/api/auth/set-password', setOrResetPassword);
 
 app.post('/api/auth/register', async (req, res) => {
   try {
@@ -226,8 +256,21 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 
     // Find user
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user || !user.password) {
+    if (!user) {
       return res.status(401).json({ error: 'Invalid credentials' });
+    }
+    // Account added by an admin: no password yet. Email a set-password link automatically.
+    if (!user.password) {
+      const justSent = authEmailCoolingDown(user.id);
+      if (!justSent) {
+        try { await sendSetPasswordInvite(user); } catch (e) { console.error('Auto invite failed:', e); }
+      }
+      return res.status(403).json({
+        code: 'PASSWORD_NOT_SET',
+        error: justSent
+          ? 'Your account was set up by MISA and has no password yet. We emailed you a link a moment ago - please check your inbox (and spam folder).'
+          : 'Your account was set up by MISA and has no password yet. We have just emailed you a link to create one - please check your inbox (and spam folder).',
+      });
     }
 
     // Check password
@@ -997,7 +1040,13 @@ app.post('/api/members', authenticateToken, async (req, res) => {
       });
     }
 
-    res.json(newMember);
+    // Admin-added members have no password: email them a link (24h) to set one.
+    let inviteSent = false;
+    if (!newMember.password) {
+      try { await sendSetPasswordInvite(newMember); inviteSent = true; }
+      catch (e) { console.error('Invite email failed for new member:', e); }
+    }
+    res.json({ ...publicUser(newMember), inviteSent });
   } catch (err) {
     console.error('POST /api/members failed. Body was:', JSON.stringify(req.body), 'Error:', err);
     // Duplicate email is the common case: this person already has an account (often from

@@ -76,7 +76,10 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
 
       toast({
         title: 'Member Added',
-        description: `${newMember.firstName} ${newMember.lastName} has been added successfully`,
+        description: `${newMember.firstName} ${newMember.lastName} has been added. ` +
+          ((newMember as { inviteSent?: boolean }).inviteSent
+            ? 'An email was sent so they can set their password.'
+            : 'No invite email went out, so ask them to use "Forgot password" on the login page.'),
       });
 
       // Reset form

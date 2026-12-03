@@ -63,6 +63,7 @@ export interface RolePermissions {
 
 export interface User {
   id: string;
+  currentValidUntil?: string | null;
   email: string;
   firstName: string;
   lastName: string;

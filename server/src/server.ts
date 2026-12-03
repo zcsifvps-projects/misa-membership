@@ -648,7 +648,7 @@ const getTierFeeFromDb = async (tier: string): Promise<{ price: number; name: st
   return { price: Number(row.price), name: row.name, currency: row.currency || 'ZMW', billingPeriod: row.billingPeriod || 'yearly' };
 };
 
-const assertTierAllowedForUser = async (userId: string, tier: string): Promise<TierAllowedResult> => {
+const assertTierAllowedForUser = async (userId: string, tier: string, actingAsAdmin = false): Promise<TierAllowedResult> => {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { role: true, membershipCategory: true, registrationStatus: true }
@@ -656,6 +656,11 @@ const assertTierAllowedForUser = async (userId: string, tier: string): Promise<T
 
   if (!user) {
     return { allowed: false, status: 404, error: 'User not found' } satisfies TierAllowedResult;
+  }
+
+  // Admin overrides are exempt from the rules that stop MEMBERS choosing their own tier.
+  if (actingAsAdmin) {
+    return { allowed: true } satisfies TierAllowedResult;
   }
 
   if (user.role === 'admin') {
@@ -876,12 +881,34 @@ app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
   }
 });
 
+// Never send password hashes or reset tokens to the browser, even to admins.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const publicUser = (u: any) => {
+  if (!u) return u;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { password, resetToken, resetTokenExpiry, ...safe } = u;
+  return safe;
+};
+
+// Adds currentValidUntil (end date of the member's latest active subscription) to each user.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const withValidity = async (users: any[]) => {
+  if (users.length === 0) return users;
+  const subs = await prisma.subscription.findMany({
+    where: { userId: { in: users.map((u) => u.id) }, status: 'active' },
+    orderBy: { endDate: 'desc' },
+  });
+  const latest = new Map<string, Date>();
+  for (const s of subs) if (!latest.has(s.userId)) latest.set(s.userId, s.endDate);
+  return users.map((u) => ({ ...publicUser(u), currentValidUntil: latest.get(u.id) ?? null }));
+};
+
 app.get('/api/members', requireAdmin, async (req, res) => {
   try {
     const members = await prisma.user.findMany({
       orderBy: { createdAt: 'desc' }
     });
-    res.json(members);
+    res.json(await withValidity(members));
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -987,9 +1014,15 @@ app.post('/api/members', authenticateToken, async (req, res) => {
 
 app.get('/api/members/:id', authenticateToken, async (req, res) => {
   try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    if (requester?.role !== 'admin' && requester?.id !== req.params.id) {
+      return res.status(403).json({ error: 'You can only view your own profile' });
+    }
     const member = await prisma.user.findUnique({ where: { id: req.params.id } });
     if (!member) return res.status(404).json({ error: 'User not found' });
-    res.json(member);
+    const [withSub] = await withValidity([member]);
+    res.json(withSub);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -1057,6 +1090,11 @@ app.delete('/api/members/:id', requireAdmin, async (req, res) => {
     await prisma.user.delete({ where: { id: req.params.id } });
     res.json({ success: true });
   } catch (err) {
+    // P2003 = foreign key constraint: members with payment/subscription history are
+    // protected on purpose (RESTRICT). Tell the admin what to do instead of a raw error.
+    if (err && typeof err === 'object' && (err as { code?: string }).code === 'P2003') {
+      return res.status(409).json({ error: 'This member has payment or subscription history and cannot be deleted. Use Suspend instead.' });
+    }
     res.status(500).json({ error: String(err) });
   }
 });
@@ -2009,22 +2047,23 @@ app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) 
   }
 });
 
-app.post('/api/subscriptions', authenticateToken, async (req, res) => {
+// Admin-only: members activate through the payment flow (/subscriptions/activate-from-payment),
+// never by calling this route. Previously any logged-in member could create their own
+// active subscription here without paying.
+app.post('/api/subscriptions', requireAdmin, async (req, res) => {
   try {
-    const { userId, tier, amount, billingPeriod } = req.body;
+    const { userId, tier, amount, billingPeriod, category } = req.body;
+    const VALID_CATEGORIES = ['individual', 'student', 'institutional'];
+    const newCategory = typeof category === 'string' && VALID_CATEGORIES.includes(category.toLowerCase())
+      ? category.toLowerCase() : null;
 
-    const allowed = await assertTierAllowedForUser(String(userId), String(tier));
+    // Every call through this route is an admin override.
+    const allowed = await assertTierAllowedForUser(String(userId), String(tier), true);
     if (!allowed.allowed) {
       return res.status(allowed.status).json({ error: allowed.error });
     }
-
-    const activeSubscription = await getActiveSubscriptionConflict(String(userId), String(tier));
-    if (activeSubscription) {
-      return res.status(409).json({
-        error: 'Subscription already active',
-        activeUntil: activeSubscription.endDate
-      });
-    }
+    // (No "already active" conflict check for admin overrides: the admin is deliberately
+    // replacing the current subscription.)
     
     // Deactivate current active subscriptions
     await prisma.subscription.updateMany({
@@ -2048,25 +2087,29 @@ app.post('/api/subscriptions', authenticateToken, async (req, res) => {
       }
     });
 
-    // Create payment record
-    await prisma.payment.create({
-      data: {
-        id: uuidv4(),
-        userId,
-        subscriptionId: subscription.id,
-        amount: parseFloat(amount),
-        paymentMethod: req.body.paymentMethod || 'Manual',
-        description: `${tier.toUpperCase()} Membership - ${billingPeriod}`,
-        status: 'completed'
-      }
-    });
+    // An admin tier change is NOT a payment. Only record one when the admin explicitly says
+    // money was received (recordPayment: true), otherwise revenue figures get inflated.
+    if (req.body.recordPayment === true) {
+      await prisma.payment.create({
+        data: {
+          id: uuidv4(),
+          userId,
+          subscriptionId: subscription.id,
+          amount: parseFloat(amount),
+          paymentMethod: req.body.paymentMethod || 'Manual',
+          description: `${tier.toUpperCase()} Membership - ${billingPeriod}`,
+          status: 'completed'
+        }
+      });
+    }
 
-    // Update user tier
+    // Update user tier (and category, when the admin supplied a valid one)
     await prisma.user.update({
       where: { id: userId },
       data: {
         membershipTier: tier,
-        membershipStatus: 'active'
+        membershipStatus: 'active',
+        ...(newCategory ? { membershipCategory: newCategory } : {})
       }
     });
 
@@ -2163,9 +2206,16 @@ app.post('/api/subscriptions/activate-from-payment', authenticateToken, async (r
   }
 });
 
-app.get('/api/payments', requireAdmin, async (req, res) => {
+app.get('/api/payments', authenticateToken, async (req, res) => {
   try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
     const { userId, status } = req.query;
+    const isAdminReq = requester?.role === 'admin';
+    // Members may only fetch their own payment history.
+    if (!isAdminReq && String(userId || '') !== String(requester?.id)) {
+      return res.status(403).json({ error: 'You can only view your own payments' });
+    }
     const filter: Prisma.paymentWhereInput = {};
     if (userId) filter.userId = String(userId);
     if (status) filter.status = String(status);

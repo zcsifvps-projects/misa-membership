@@ -664,15 +664,14 @@ class MemberService {
     amount: number;
     billingPeriod: 'monthly' | 'yearly';
     paymentMethod?: string;
-  }): Promise<Subscription | null> {
-    try {
-      return await fetchJson(`${API_BASE}/subscriptions`, {
-        method: 'POST',
-        body: JSON.stringify(subscriptionData),
-      });
-    } catch {
-      return null;
-    }
+    category?: string;
+    recordPayment?: boolean;
+  }): Promise<Subscription> {
+    // Errors propagate so callers can show the real failure (no more false "success" toasts).
+    return await fetchJson(`${API_BASE}/subscriptions`, {
+      method: 'POST',
+      body: JSON.stringify(subscriptionData),
+    });
   }
 
   async activateSubscriptionFromMobileMoney(data: {

@@ -66,8 +66,6 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
       // Create new member
       const newMember = await memberService.createMember({
         ...formData,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
         registrationStatus: 'approved',
         registrationDate: new Date().toISOString(),
         approvalDate: new Date().toISOString(),

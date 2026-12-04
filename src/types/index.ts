@@ -73,6 +73,8 @@ export interface User {
   membershipTier: MembershipTier;
   memberNumber?: string;
   isAssociate?: boolean;
+  province?: string;
+  district?: string;
   membershipCategory?: MembershipCategory;
   avatar?: string;
   phone?: string;
@@ -618,7 +620,7 @@ export interface Announcement {
   id: string;
   title: string;
   content: string;
-  target: 'all' | 'individual' | 'institutional' | 'custom';
+  target: 'all' | 'individual' | 'student' | 'institutional' | 'custom';
   createdAt: string;
   updatedAt: string;
   senderId?: string;

@@ -82,7 +82,8 @@ const Dashboard = () => {
       silver: 0,
       gold: 0,
       student: 0,
-      institution: 0,
+      institutional: 0,
+      associate: 0,
     },
   });
 

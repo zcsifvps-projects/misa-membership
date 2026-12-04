@@ -184,7 +184,7 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
                     <Label htmlFor="target" className="text-gray-700 font-semibold">Target Audience</Label>
                     <Select 
                       value={target} 
-                      onValueChange={(value: 'all' | 'individual' | 'institutional' | 'custom') => setTarget(value)}
+                      onValueChange={(value: 'all' | 'individual' | 'student' | 'institutional' | 'custom') => setTarget(value)}
                     >
                       <SelectTrigger id="target" className="h-11 bg-white border-gray-200">
                         <SelectValue placeholder="Select target" />

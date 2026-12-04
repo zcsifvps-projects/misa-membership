@@ -33,7 +33,8 @@ function getToken(): string | null {
   }
 }
 
-async function fetchJson(url: string, options: RequestInit = {}) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchJson<T = any>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const authHeader: Record<string, string> = token ? { 'Authorization': `Bearer ${token}` } : {};
   const response = await fetch(url, {

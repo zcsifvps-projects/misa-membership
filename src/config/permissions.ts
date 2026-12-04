@@ -98,6 +98,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   'audit:read': 'View audit logs',
   'audit:export': 'Export audit logs',
   'logs:read': 'View system logs',
+  'logs:generate': 'Generate system log reports',
   // Settings
   'settings:read': 'View settings',
   'settings:update': 'Update settings',

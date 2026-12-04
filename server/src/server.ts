@@ -1783,11 +1783,13 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
       silver: sumGroup(tierGroups, 'membershipTier', 'silver'),
       gold: sumGroup(tierGroups, 'membershipTier', 'gold'),
       student: sumGroup(tierGroups, 'membershipTier', 'student'),
-      institution: sumGroup(tierGroups, 'membershipTier', 'institutional')
+      institutional: sumGroup(tierGroups, 'membershipTier', 'institutional'),
+      associate: sumGroup(tierGroups, 'membershipTier', 'associate')
     };
 
     const byCategory = {
       individual: sumGroup(categoryGroups, 'membershipCategory', 'individual'),
+      student: sumGroup(categoryGroups, 'membershipCategory', 'student'),
       institutional: sumGroup(categoryGroups, 'membershipCategory', 'institutional')
     };
 

@@ -63,6 +63,8 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
     phone: '',
     address: '',
     city: '',
+    province: '',
+    district: '',
     country: '',
     postalCode: '',
     dateOfBirth: '',

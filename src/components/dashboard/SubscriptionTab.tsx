@@ -188,28 +188,7 @@ export const SubscriptionTab = ({
     } finally { setProcessingTier(null); }
   };
 
-  const handlePayWithCard = async (tier: MembershipTier) => {
-    const tierConfig = tiers.find(t => t.tier === tier);
-    if (!tierConfig || !user) return;
-    const card = cardDetails[tier];
-    if (!card?.number || !card?.month || !card?.year || !card?.cvn) { toast.error('Fill in all card details'); return; }
-    setProcessingTier(tier);
-    const loadingToastId = toast.loading('Initiating card payment...');
-    try {
-      const result = await memberService.initiateCardPayment({
-        userId: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName,
-        phone: user.phone || '260000000000', address: user.address || 'Zambia',
-        membershipTier: tier, cardNumber: card.number, expirationMonth: card.month,
-        expirationYear: card.year, cvn: card.cvn,
-      });
-      toast.dismiss(loadingToastId);
-      if (result?.redirectUrl) { setCardPaymentUrl(result.redirectUrl); window.open(result.redirectUrl, '_blank'); }
-      else toast.error('Failed to get payment URL');
-    } catch (error) {
-      toast.dismiss(loadingToastId);
-      toast.error(error instanceof Error ? error.message : 'Card payment failed');
-    } finally { setProcessingTier(null); }
-  };
+  // (Card payments are disabled: Mobile Money only. The old card handler was removed.)
 
   const handleCheckPaymentStatus = async (referenceId: string, payment: Payment) => {
     const loadingToastId = toast.loading('Checking payment status...');

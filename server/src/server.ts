@@ -280,9 +280,10 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     }
 
     // Update last login
+    const loginTime = new Date();
     await prisma.user.update({
       where: { id: user.id },
-      data: { lastLogin: new Date() }
+      data: { lastLogin: loginTime }
     });
 
     // Generate JWT token
@@ -328,7 +329,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
         organization: user.organization,
         jobTitle: user.jobTitle,
         avatar: user.avatar,
-        lastLogin: user.lastLogin
+        lastLogin: loginTime
       },
       token
     });
@@ -3578,26 +3579,11 @@ app.get('/api/audit/summary', requireAdmin, async (req, res) => {
   }
 });
 
-app.delete('/api/audit', requireAdmin, async (req, res) => {
-  try {
-    const { category, severity, startDate, endDate, userId } = req.query;
-    
-    const filter: Prisma.auditlogWhereInput = {};
-    if (category && category !== 'all') filter.category = String(category);
-    if (severity && severity !== 'all') filter.severity = String(severity);
-    if (userId) filter.userId = String(userId);
-    
-    if (startDate || endDate) {
-      filter.timestamp = {};
-      if (startDate) filter.timestamp.gte = new Date(String(startDate));
-      if (endDate) filter.timestamp.lte = new Date(String(endDate));
-    }
-    
-    const result = await prisma.auditlog.deleteMany({ where: filter });
-    res.json({ count: result.count });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
+// The audit trail is a record of who did what, so it must not be erasable, even by an admin.
+// The UI button was removed earlier; this closes the API too (a call with no filter used to
+// delete every log in one request). Old entries can be archived directly from the database.
+app.delete('/api/audit', requireAdmin, (_req, res) => {
+  res.status(403).json({ error: 'Audit logs cannot be deleted.' });
 });
 
 app.listen(PORT, () => {

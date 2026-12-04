@@ -1,4 +1,5 @@
-import { Printer } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Printer, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface MembershipCertificateProps {
@@ -25,10 +26,99 @@ export const MembershipCertificate = ({
   signatory1Name,
   signatory1Title,
 }: MembershipCertificateProps) => {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const [generating, setGenerating] = useState(false);
+
+  const handlePrintOrDownload = async () => {
+    const isNarrow = typeof window !== 'undefined' && window.matchMedia('(max-width: 820px)').matches;
+
+    if (!isNarrow) {
+      // Desktop/tablet: existing behavior, unchanged. @page landscape is honored reliably here.
+      window.print();
+      return;
+    }
+
+    // Mobile: bypass the OS print dialog entirely (unreliable — crops to portrait Letter).
+    // Instead of resizing the visible (scaled + clipped) wrapper, clone the actual certificate
+    // node into a detached, unconstrained container off-screen, capture THAT, then discard it.
+    // This sidesteps the parent scaling wrapper's fixed/shrunk height + overflow:hidden entirely.
+    const original = wrapperRef.current?.querySelector('.certificate-outer') as HTMLElement | null;
+    if (!original) {
+      window.print();
+      return;
+    }
+
+    setGenerating(true);
+    let stagingContainer: HTMLDivElement | null = null;
+    try {
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf'),
+      ]);
+
+      stagingContainer = document.createElement('div');
+      // Kept within the normal viewport (top:0/left:0) and merely made invisible via opacity/z-index,
+      // rather than pushed far off-screen — some mobile browsers skip layout/paint for elements
+      // positioned thousands of px outside the viewport, which produced a blank/squished capture.
+      stagingContainer.style.position = 'fixed';
+      stagingContainer.style.top = '0';
+      stagingContainer.style.left = '0';
+      stagingContainer.style.zIndex = '-1';
+      stagingContainer.style.opacity = '0.01';
+      stagingContainer.style.pointerEvents = 'none';
+      stagingContainer.style.width = '297mm';
+      stagingContainer.style.height = '210mm';
+      stagingContainer.style.overflow = 'visible';
+      stagingContainer.style.transform = 'none';
+      stagingContainer.style.background = '#ffffff';
+
+      const clone = original.cloneNode(true) as HTMLElement;
+      clone.style.transform = 'none';
+      clone.style.width = '297mm';
+      clone.style.height = '210mm';
+
+      stagingContainer.appendChild(clone);
+      document.body.appendChild(stagingContainer);
+
+      // Give html2canvas the clone's real pixel size explicitly — without this it can default to
+      // the phone's narrow viewport width (~400px) instead of the certificate's true ~1122px width,
+      // squishing everything into a corner.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rect = clone.getBoundingClientRect();
+
+      const canvas = await html2canvas(clone, {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        windowWidth: Math.ceil(rect.width),
+        windowHeight: Math.ceil(rect.height),
+        scrollX: 0,
+        scrollY: 0,
+      });
+
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, pageHeight);
+
+      const safeName = (memberName || 'member').replace(/[^a-z0-9]+/gi, '_');
+      pdf.save(`MISA_Zambia_Certificate_${safeName}.pdf`);
+    } catch (err) {
+      console.error('Certificate PDF generation failed, falling back to print dialog:', err);
+      window.print();
+    } finally {
+      if (stagingContainer && stagingContainer.parentNode) {
+        stagingContainer.parentNode.removeChild(stagingContainer);
+      }
+      setGenerating(false);
+    }
+  };
+
   return (
     <div className="flex flex-col items-center">
       <div className="cert-scale-wrap">
-        <div className="certificate-wrapper">
+        <div className="certificate-wrapper" ref={wrapperRef}>
           <div className="certificate-outer">
             <div className="cert-accent-top"></div>
             <div className="cert-body">
@@ -91,9 +181,22 @@ export const MembershipCertificate = ({
       </div>
 
       <div className="flex flex-wrap justify-center gap-4 mt-6 mb-8 print:hidden no-print">
-        <Button onClick={() => window.print()} className="bg-slate-900 hover:bg-slate-800 text-white min-w-[160px] h-12 gap-2 shadow-lg transition-all hover:-translate-y-1">
-          <Printer className="w-5 h-5" />
-          Print / PDF
+        <Button
+          onClick={handlePrintOrDownload}
+          disabled={generating}
+          className="bg-slate-900 hover:bg-slate-800 text-white min-w-[160px] h-12 gap-2 shadow-lg transition-all hover:-translate-y-1"
+        >
+          {generating ? (
+            <>
+              <Loader2 className="w-5 h-5 animate-spin" />
+              Preparing PDF...
+            </>
+          ) : (
+            <>
+              <Printer className="w-5 h-5" />
+              Print / PDF
+            </>
+          )}
         </Button>
       </div>
 
@@ -144,7 +247,7 @@ export const MembershipCertificate = ({
         @media screen and (max-width: 768px)  { .certificate-wrapper { --cert-scale: 0.40; } .cert-scale-wrap { --cert-scale: 0.40; } }
         @media screen and (max-width: 480px)  { .certificate-wrapper { --cert-scale: 0.30; } .cert-scale-wrap { --cert-scale: 0.30; } }
         @media print {
-          @page { size: A4 landscape; margin: 0; }
+          @page { size: 297mm 210mm; margin: 0; }
           html, body { padding: 0 !important; margin: 0 !important; background: #fff !important; width: 297mm; height: 210mm; }
           .no-print { display: none !important; }
           .cert-scale-wrap { height: auto !important; padding: 0 !important; overflow: visible !important; }

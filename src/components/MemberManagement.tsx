@@ -162,7 +162,9 @@ export const MemberManagement = () => {
     } catch (error) {
       toast({
         title: 'Error',
-        description: 'Failed to delete member.',
+        description: error instanceof Error && error.message
+          ? error.message
+          : 'Failed to delete member.',
         variant: 'destructive',
       });
       loadMembers(); // Revert on failure
@@ -194,6 +196,7 @@ export const MemberManagement = () => {
   const getCategoryBadge = (category: MembershipCategory) => {
     const variants = {
       individual: 'bg-blue-100 text-blue-800 hover:bg-blue-100',
+      student: 'bg-emerald-100 text-emerald-800 hover:bg-emerald-100',
       institutional: 'bg-purple-100 text-purple-800 hover:bg-purple-100',
     };
     return <Badge className={variants[category]}>{category}</Badge>;
@@ -399,6 +402,7 @@ export const MemberManagement = () => {
               onMemberSelect={handleMemberSelect}
               onStatusChange={handleMemberStatusChange}
               onDeleteMember={handleDeleteMember}
+              onMembersChanged={() => { loadMembers(); loadStats(); }}
             />
           )}
         </CardContent>

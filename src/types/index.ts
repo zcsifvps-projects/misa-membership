@@ -4,7 +4,7 @@ export type MembershipStatus = 'pending' | 'active' | 'inactive' | 'suspended' |
 
 export type MembershipTier = 'bronze' | 'silver' | 'gold' | 'student' | 'institutional' | 'associate';
 
-export type MembershipCategory = 'individual' | 'institutional';
+export type MembershipCategory = 'individual' | 'student' | 'institutional';
 
 export type RegistrationStatus = 'draft' | 'submitted' | 'under_review' | 'approved' | 'rejected' | 'requires_info';
 

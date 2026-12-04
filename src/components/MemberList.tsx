@@ -33,9 +33,10 @@ interface MemberListProps {
   onMemberSelect: (member: UserType) => void;
   onStatusChange: (memberId: string, newStatus: MembershipStatus, reason?: string) => void;
   onDeleteMember?: (memberId: string) => void;
+  onMembersChanged?: () => void;
 }
 
-export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMember }: MemberListProps) => {
+export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMember, onMembersChanged }: MemberListProps) => {
   const [selectedMember, setSelectedMember] = useState<UserType | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [validityDate, setValidityDate] = useState('');
@@ -123,6 +124,36 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
     }
   };
 
+  // Admin override of tier and/or category (admin-only route; does not create a payment record).
+  // NOTE: this starts a fresh subscription period from today, as the old inline tier change did.
+  const applyTierCategory = async (tier: string, category?: string) => {
+    if (!selectedMember) return;
+    try {
+      const allTiers = await memberService.getMembershipConfig();
+      const tierConfig = allTiers.find((t: any) => t.tier === tier);
+      if (!tierConfig) throw new Error(`Tier "${tier}" is not configured. Check Settings > Tiers.`);
+      await memberService.createSubscription({
+        userId: selectedMember.id,
+        tier: tier as MembershipTier,
+        amount: tierConfig.price,
+        billingPeriod: tierConfig.billingPeriod,
+        paymentMethod: 'Admin Override',
+        ...(category ? { category } : {}),
+      });
+      toast({
+        title: 'Updated',
+        description: category ? `Category set to ${category} (${tier})` : `Tier set to ${tier}`,
+      });
+      onMembersChanged?.(); // reload from the server so the screen shows the saved values
+    } catch (error) {
+      toast({
+        title: 'Error',
+        description: error instanceof Error && error.message ? error.message : 'Failed to update',
+        variant: 'destructive',
+      });
+    }
+  };
+
   const handleStatusChange = (newStatus: MembershipStatus) => {
     if (!selectedMember) return;
     
@@ -172,6 +203,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
   const getCategoryBadge = (category: MembershipCategory) => {
     const variants = {
       individual: 'bg-blue-100 text-blue-800 hover:bg-blue-100',
+      student: 'bg-emerald-100 text-emerald-800 hover:bg-emerald-100',
       institutional: 'bg-purple-100 text-purple-800 hover:bg-purple-100',
     };
     return <Badge className={variants[category]}>{category}</Badge>;
@@ -467,50 +499,59 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
               </div>
               
               <div className="space-y-2">
-                <Label className="text-gray-600">Tier</Label>
+<Label className="text-gray-600">Tier</Label>
                 <div className="flex items-center gap-2">
                   {getTierBadge(selectedMember.membershipTier)}
-                  <Select 
-                    onValueChange={async (newTier) => {
-                      try {
-                        const allTiers = await memberService.getMembershipConfig();
-                        const tierConfig = allTiers.find((t: any) => t.tier === newTier);
-                        if (!tierConfig) return;
+                  {(selectedMember.membershipCategory || 'individual') === 'individual' ? (
+                    <Select value="" onValueChange={(newTier) => applyTierCategory(newTier)}>
+                      <SelectTrigger className="w-[120px] h-8 text-xs">
+                        <SelectValue placeholder="Change Tier" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {tierOptions.filter((t) => ['bronze', 'silver', 'gold'].includes(t.tier)).length === 0 ? (
+                          <SelectItem value="__none" disabled>No tiers configured</SelectItem>
+                        ) : (
+                          tierOptions
+                            .filter((t) => ['bronze', 'silver', 'gold'].includes(t.tier))
+                            .map((t) => (
+                              <SelectItem key={t.tier} value={t.tier}>{t.name}</SelectItem>
+                            ))
+                        )}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <span className="text-xs text-gray-500">Fixed fee, no tier choice</span>
+                  )}
+                </div>
+              </div>
 
-                        await memberService.createSubscription({
-                          userId: selectedMember.id,
-                          tier: newTier as MembershipTier,
-                          amount: tierConfig.price,
-                          billingPeriod: tierConfig.billingPeriod,
-                          paymentMethod: 'Admin Override'
-                        });
-                        
-                        toast({ title: 'Tier Updated', description: `Member upgraded to ${newTier}` });
-                        // Parent will reload members
-                      } catch (error) {
-                        toast({ title: 'Error', description: 'Failed to update tier', variant: 'destructive' });
-                      }
+              <div className="space-y-2">
+                <Label className="text-gray-600">Category</Label>
+                <div className="flex items-center gap-2">
+                  {getCategoryBadge(selectedMember.membershipCategory || 'individual')}
+                  <Select
+                    value=""
+                    onValueChange={(newCategory) => {
+                      const current = selectedMember.membershipCategory || 'individual';
+                      if (newCategory === current) return;
+                      if (!window.confirm(`Change category from ${current} to ${newCategory}? This also starts a new subscription period.`)) return;
+                      const tier =
+                        newCategory === 'student' ? 'student'
+                        : newCategory === 'institutional' ? 'institutional'
+                        : (['bronze', 'silver', 'gold'].includes(selectedMember.membershipTier) ? selectedMember.membershipTier : 'bronze');
+                      applyTierCategory(tier, newCategory);
                     }}
                   >
-                    <SelectTrigger className="w-[120px] h-8 text-xs">
-                      <SelectValue placeholder="Change Tier" />
+                    <SelectTrigger className="w-[130px] h-8 text-xs">
+                      <SelectValue placeholder="Change Category" />
                     </SelectTrigger>
                     <SelectContent>
-                      {tierOptions.length === 0 ? (
-                        <SelectItem value="__none" disabled>No tiers configured</SelectItem>
-                      ) : (
-                        tierOptions.map((t) => (
-                          <SelectItem key={t.tier} value={t.tier}>{t.name}</SelectItem>
-                        ))
-                      )}
+                      <SelectItem value="individual">individual</SelectItem>
+                      <SelectItem value="student">student</SelectItem>
+                      <SelectItem value="institutional">institutional</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-              </div>
-              
-              <div className="space-y-2">
-                <Label className="text-gray-600">Category</Label>
-                {getCategoryBadge(selectedMember.membershipCategory || 'individual')}
               </div>
               <div className="space-y-2">
                 <Label className="text-gray-600">Associate Member</Label>
@@ -528,6 +569,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
                       if (ok) {
                         toast({ title: 'Updated', description: next ? 'Marked as associate (50% fee)' : 'Set to standard member' });
                         setSelectedMember({ ...selectedMember, isAssociate: next });
+                        onMembersChanged?.();
                       } else {
                         toast({ title: 'Error', description: 'Failed to update associate status', variant: 'destructive' });
                       }
@@ -539,6 +581,9 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
               </div>
               <div className="space-y-2">
                 <Label className="text-gray-600">Membership Validity (Expiry)</Label>
+                <p className="text-sm font-medium text-gray-900">
+                  Valid until: {selectedMember.currentValidUntil ? new Date(selectedMember.currentValidUntil).toLocaleDateString() : 'Not set'}
+                </p>
                 <p className="text-xs text-gray-500">For offline payments (bank/cheque/cash) or corrections. Sets the member active until this date.</p>
                 <Input type="date" value={validityDate} onChange={e => setValidityDate(e.target.value)} className="text-gray-900 [color-scheme:light] h-8 text-xs" />
                 <Input placeholder="Reason (required) — e.g. Paid K300 cash, receipt #123" value={validityReason} onChange={e => setValidityReason(e.target.value)} className="h-8 text-xs" />
@@ -547,7 +592,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
                     setSavingValidity(true);
                     const ok = await memberService.updateValidity(selectedMember.id, validityDate, validityReason.trim());
                     setSavingValidity(false);
-                    if (ok) { toast({ title: "Validity Updated", description: `Member active until ${validityDate}` }); setValidityDate(""); setValidityReason(""); }
+                    if (ok) { toast({ title: "Validity Updated", description: `Member active until ${validityDate}` }); setValidityDate(""); setValidityReason(""); onMembersChanged?.(); }
                     else toast({ title: "Error", description: "Failed to update validity", variant: "destructive" });
                   }}>
                   {savingValidity ? "Saving..." : "Update Validity"}

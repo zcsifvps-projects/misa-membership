@@ -74,6 +74,7 @@ const Dashboard = () => {
     pendingApprovals: 0,
     byCategory: {
       individual: 0,
+      student: 0,
       institutional: 0,
     },
     byTier: {

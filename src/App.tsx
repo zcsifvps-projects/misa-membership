@@ -7,7 +7,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import Index from "./pages/Index";
 import Login from "./pages/Login";
 import ResetPassword from "./pages/ResetPassword";
-import Register from "./pages/Register";
+import RegistrationWizard from "./pages/RegistrationWizard";
 import Dashboard from "./pages/Dashboard";
 import Earnings from "./pages/Earnings";
 import NotFound from "./pages/NotFound";
@@ -25,7 +25,7 @@ const App = () => (
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
+            <Route path="/register" element={<RegistrationWizard />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/earnings" element={<Earnings />} />
             <Route

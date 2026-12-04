@@ -28,7 +28,11 @@ const Login = () => {
       await login(email, password);
       navigate('/dashboard');
     } catch (err) {
-      setError('Invalid email or password. Please try again.');
+      const msg = err instanceof Error ? err.message : '';
+      // Account-state messages ("set up by MISA, no password yet", "too many attempts") are shown
+      // as sent by the server; anything else keeps the generic wording.
+      if (/no password yet|too many/i.test(msg)) setError(msg);
+      else setError('Invalid email or password. Please try again.');
     }
   };
 

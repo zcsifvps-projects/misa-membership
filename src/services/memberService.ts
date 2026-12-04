@@ -521,7 +521,8 @@ class MemberService {
     });
   }
 
-  async getMyApplication(): Promise<{ id: string; status: string; notes?: string; rejectionReason?: string } | null> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async getMyApplication(): Promise<any | null> {
     try {
       return await fetchJson(`${API_BASE}/applications/mine`, { method: 'GET' });
     } catch {

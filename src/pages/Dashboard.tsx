@@ -72,6 +72,9 @@ const Dashboard = () => {
     revenueThisMonth: 0,
     revenueThisYear: 0,
     pendingApprovals: 0,
+    expiringSoon: 0,
+    approvedTotal: 0,
+    byProvince: [],
     byCategory: {
       individual: 0,
       student: 0,
@@ -174,6 +177,12 @@ const Dashboard = () => {
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  // Members who have not submitted their application yet (draft), or whom MISA asked for more
+  // information (requires_info), finish it in the registration wizard.
+  if (!isAdmin && (!user.registrationStatus || user.registrationStatus === 'draft' || user.registrationStatus === 'requires_info')) {
+    return <Navigate to="/register" replace />;
   }
 
   const renderContent = () => {

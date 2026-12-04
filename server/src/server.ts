@@ -161,20 +161,38 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
 app.post('/api/auth/reset-password', setOrResetPassword);
 app.post('/api/auth/set-password', setOrResetPassword);
 
-app.post('/api/auth/register', async (req, res) => {
+// Public endpoint: limit sign-ups per IP so it cannot be used to flood the database or send mail.
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  message: { error: 'Too many sign-up attempts from this connection. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+app.post('/api/auth/register', registerLimiter, async (req, res) => {
   try {
-    const {
-      email,
-      password,
-      firstName,
-      lastName,
-      role = 'member',
-      membershipTier = null,
-      membershipCategory = 'individual'
-    } = req.body;
+    const { email: rawEmail, password, firstName, lastName } = req.body;
+
+    // SECURITY: the client never chooses privilege. Before this, anyone could POST { "role": "admin" }
+    // to this public endpoint and get an admin account. New accounts are always plain members, and the
+    // tier is derived from the category: students -> student, organisations -> institutional, and
+    // individuals start at bronze (MISA assigns the real tier at approval).
+    const role = 'member';
+    const requestedCategory = String(req.body.membershipCategory || 'individual').toLowerCase();
+    const requestedTier = String(req.body.membershipTier || '').toLowerCase();
+    const membershipCategory = requestedCategory === 'institutional' ? 'institutional' : 'individual';
+    const membershipTier =
+      membershipCategory === 'institutional' ? 'institutional'
+      : (requestedCategory === 'student' || requestedTier === 'student') ? 'student'
+      : 'bronze';
+    const email = String(rawEmail || '').trim().toLowerCase();
 
     if (!email || !password || !firstName || !lastName) {
       return res.status(400).json({ error: 'Email, password, firstName, and lastName are required' });
+    }
+    if (String(password).length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
     }
 
     // Check if user already exists
@@ -237,8 +255,7 @@ app.post('/api/auth/register', async (req, res) => {
       { expiresIn: '24h' }
     );
 
-    // Welcome email (non-blocking; skipped gracefully if SMTP not configured)
-    { const w = welcomeEmail(user.firstName); sendEmail(user.email, w.subject, w.html).catch(() => {}); }
+    // (The welcome email is sent when the application is submitted, not at sign-up.)
     res.status(201).json({ user: { ...user, registrationStatus: 'draft' }, token });
   } catch (err) {
     console.error('Registration error:', err);
@@ -728,6 +745,14 @@ const assertTierAllowedForUser = async (userId: string, tier: string, actingAsAd
     } satisfies TierAllowedResult;
   }
 
+  if (user.membershipCategory === 'student' && tier !== 'student') {
+    return {
+      allowed: false,
+      status: 400,
+      error: 'Student members can only subscribe to the student tier'
+    } satisfies TierAllowedResult;
+  }
+
   if ((user.membershipCategory === 'individual' || !user.membershipCategory) && tier === 'institutional') {
     const eligibility = await checkInstitutionUpgradeEligibility(userId);
     if (!eligibility.eligible) {
@@ -1168,8 +1193,13 @@ const documentUpload = multer({
 
 app.get('/api/documents', authenticateToken, async (req, res) => {
   try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
     const { userId } = req.query;
-    const where = userId ? { userId: String(userId) } : {};
+    // Members only ever see their own documents (this used to return EVERY member's documents
+    // to any logged-in user when no userId was given).
+    const scopedUserId = requester?.role === 'admin' ? (userId ? String(userId) : null) : String(requester?.id);
+    const where = scopedUserId ? { userId: scopedUserId } : {};
     const docs = await prisma.document.findMany({ where, orderBy: { uploadedAt: 'desc' } });
     res.json(docs);
   } catch (err) {
@@ -1198,6 +1228,17 @@ app.post('/api/documents/upload', authenticateToken, handleDocumentUpload, async
     if (!req.file) return res.status(400).json({ error: 'No file provided' });
     const { userId, applicationId, type = 'other', name } = req.body;
     if (!userId) return res.status(400).json({ error: 'userId is required' });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const uploader = (req as any).user;
+    if (uploader?.role !== 'admin') {
+      if (String(userId) !== String(uploader?.id)) {
+        return res.status(403).json({ error: 'You can only upload documents to your own account' });
+      }
+      if (applicationId) {
+        const own = await prisma.registrationapplication.findFirst({ where: { id: String(applicationId), userId: String(uploader?.id) }, select: { id: true } });
+        if (!own) return res.status(403).json({ error: 'That application does not belong to you' });
+      }
+    }
     const fileSize = req.file.size;
     const kb = fileSize / 1024;
     const fileSizeFormatted = kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`;
@@ -1354,7 +1395,6 @@ app.get('/api/applications/mine', authenticateToken, async (req, res) => {
     const app = await prisma.registrationapplication.findFirst({
       where: { userId: requester?.id },
       orderBy: { submittedAt: 'desc' },
-      select: { id: true, status: true, notes: true, rejectionReason: true, submittedAt: true },
     });
     res.json(app || null);
   } catch (err) {
@@ -1425,13 +1465,44 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Compliance validation failed', violations });
     }
 
-    // Create application
-    const newApp = await prisma.registrationapplication.create({
-      data: {
-        id: uuidv4(),
-        ...req.body
-      }
+    // The client may not set review/approval fields, and may not apply on someone else's behalf.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const actorIsAdmin = actor?.role === 'admin';
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const appBody: any = { ...req.body };
+    for (const k of ['id', 'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'reviewedAt', 'reviewedBy',
+                     'reviewDate', 'reviewNotes', 'notes', 'rejectionReason', 'paymentDate']) {
+      delete appBody[k];
+    }
+    const applicantId: string = actorIsAdmin && appBody.userId ? String(appBody.userId) : String(actor?.id);
+    appBody.userId = applicantId;
+    if (!actorIsAdmin) appBody.status = 'submitted';
+
+    // When MISA asked for more information, the member's corrected submission UPDATES that same
+    // application (instead of piling up a duplicate that admins would have to reconcile).
+    const awaitingInfo = await prisma.registrationapplication.findFirst({
+      where: { userId: applicantId, status: 'requires_info' },
+      orderBy: { submittedAt: 'desc' },
     });
+    const priorApplications = await prisma.registrationapplication.count({ where: { userId: applicantId } });
+
+    const newApp = awaitingInfo
+      ? await prisma.registrationapplication.update({
+          where: { id: awaitingInfo.id },
+          data: { ...appBody, status: 'submitted', submittedAt: new Date() },
+        })
+      : await prisma.registrationapplication.create({
+          data: { id: uuidv4(), ...appBody },
+        });
+
+    // Welcome email on the first submission only (non-blocking; skipped if SMTP is not configured).
+    if (!awaitingInfo && priorApplications === 0) {
+      try {
+        const who = await prisma.user.findUnique({ where: { id: applicantId }, select: { firstName: true, email: true } });
+        if (who) { const w = welcomeEmail(who.firstName); sendEmail(who.email, w.subject, w.html).catch(() => {}); }
+      } catch { /* never block a submission on email */ }
+    }
 
     // Sync submitted KYC details onto the user record so the member's profile and the
     // admin's member view show the data immediately (previously only copied on approval).
@@ -1500,7 +1571,8 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
   }
 });
 
-app.put('/api/applications/:id', authenticateToken, async (req, res) => {
+// Admin only: before, any logged-in member could rewrite any application, including its status.
+app.put('/api/applications/:id', requireAdmin, async (req, res) => {
   try {
     const updated = await prisma.registrationapplication.update({
       where: { id: req.params.id },

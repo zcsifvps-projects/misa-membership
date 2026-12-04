@@ -101,6 +101,7 @@ model registrationapplication {
   currentEmployer              String?
   employerAddress              String?
   dutyStation                  String?
+  expectedGraduation           DateTime?
   areasOfSpecialization        String?   @db.Text
   supervisorName               String?
   supervisorPosition           String?

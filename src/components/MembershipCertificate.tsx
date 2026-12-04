@@ -144,7 +144,7 @@ export const MembershipCertificate = ({
         @media screen and (max-width: 768px)  { .certificate-wrapper { --cert-scale: 0.40; } .cert-scale-wrap { --cert-scale: 0.40; } }
         @media screen and (max-width: 480px)  { .certificate-wrapper { --cert-scale: 0.30; } .cert-scale-wrap { --cert-scale: 0.30; } }
         @media print {
-          @page { size: 297mm 210mm; margin: 0; }
+          @page { size: A4 landscape; margin: 0; }
           html, body { padding: 0 !important; margin: 0 !important; background: #fff !important; width: 297mm; height: 210mm; }
           .no-print { display: none !important; }
           .cert-scale-wrap { height: auto !important; padding: 0 !important; overflow: visible !important; }

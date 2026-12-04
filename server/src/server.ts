@@ -2665,7 +2665,8 @@ app.post('/api/certificates/issue', requireAdmin, async (req, res) => {
 
 // Backup & Disaster Recovery API
 // ─── Real database backups (mysqldump) ──────────────────────────────────────
-const BACKUP_DIR = '/home/misamembership/db-backups';
+// Where in-app backups are written. Override with BACKUP_DIR in server/.env.
+const BACKUP_DIR = process.env.BACKUP_DIR || path.resolve(__dirname, '../../backups');
 
 function parseDbUrl() {
   const url = process.env.DATABASE_URL || '';
@@ -2713,7 +2714,7 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
       const out = fs.createWriteStream(filepath);
       const child = execFile(
         'mysqldump',
-        ['-h', db.host, '-P', db.port, '-u', db.user, db.database],
+        ['-h', db.host, '-P', db.port, '-u', db.user, '--no-tablespaces', '--single-transaction', db.database],
         { env: { ...process.env, MYSQL_PWD: db.password }, maxBuffer: 1024 * 1024 * 512 }
       );
       child.stdout?.pipe(out);

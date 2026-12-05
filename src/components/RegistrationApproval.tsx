@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
+import { DraftReminders } from '@/components/DraftReminders';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from '@/components/ui/use-toast';
 import {
@@ -374,15 +375,31 @@ export const RegistrationApproval = () => {
                     <p className="font-medium text-gray-900">{selectedApplication.nrcNumber || 'N/A'}</p>
                   </div>
                   <div>
-                    <Label className="text-gray-600">Current Employer</Label>
+                    <Label className="text-gray-600">{selectedApplication.membershipTier === 'student' ? 'School / Institution' : 'Current Employer'}</Label>
                     <p className="font-medium text-gray-900">{selectedApplication.currentEmployer || 'N/A'}</p>
                   </div>
                   <div>
-                    <Label className="text-gray-600">Job Title</Label>
+                    <Label className="text-gray-600">{selectedApplication.membershipTier === 'student' ? 'Course of Study' : 'Job Title'}</Label>
                     <p className="font-medium text-gray-900">{selectedApplication.jobTitle || 'N/A'}</p>
                   </div>
+                  {selectedApplication.membershipTier === 'student' && (
+                    <div>
+                      <Label className="text-gray-600">Expected Graduation</Label>
+                      <p className="font-medium text-gray-900">
+                        {selectedApplication.expectedGraduation
+                          ? new Date(selectedApplication.expectedGraduation).toLocaleDateString()
+                          : 'Not provided'}
+                      </p>
+                    </div>
+                  )}
+                  <div>
+                    <Label className="text-gray-600">Province / District</Label>
+                    <p className="font-medium text-gray-900">
+                      {[selectedApplication.province, selectedApplication.district].filter(Boolean).join(' / ') || 'N/A'}
+                    </p>
+                  </div>
                   <div className="col-span-2">
-                    <Label className="text-gray-600">Supervisor</Label>
+                    <Label className="text-gray-600">{selectedApplication.membershipTier === 'student' ? 'Academic Supervisor' : 'Supervisor'}</Label>
                     <p className="font-medium text-gray-900">
                       {selectedApplication.supervisorName} ({selectedApplication.supervisorPosition}) - {selectedApplication.supervisorEmail}
                     </p>
@@ -405,6 +422,12 @@ export const RegistrationApproval = () => {
                   <div>
                     <Label className="text-gray-600">Ownership</Label>
                     <p className="font-medium text-gray-900 capitalize">{selectedApplication.ownership || 'N/A'}</p>
+                  </div>
+                  <div>
+                    <Label className="text-gray-600">Province / District</Label>
+                    <p className="font-medium text-gray-900">
+                      {[selectedApplication.province, selectedApplication.district].filter(Boolean).join(' / ') || 'N/A'}
+                    </p>
                   </div>
                   <div className="col-span-2">
                     <Label className="text-gray-600">Contact Person</Label>
@@ -557,6 +580,7 @@ export const RegistrationApproval = () => {
 
   return (
     <div className="space-y-6 min-w-0">
+      <DraftReminders />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-gray-900">Registration Approvals</h2>

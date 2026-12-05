@@ -22,8 +22,8 @@ export const welcomeEmail = (name: string) => ({
   subject: 'Welcome to MISA Zambia',
   html: shell(
     `Welcome, ${name}`,
-    `<p>Thank you for registering with the MISA Zambia Membership Platform. Your account has been created.</p>
-     <p>The next step is to complete your membership application (KYC). Once submitted, our team will review it and let you know the outcome.</p>`,
+    `<p>Thank you for applying to join MISA Zambia. We have received your membership application.</p>
+     <p>Our team will review it and you will see the outcome on your dashboard. If we need anything more from you, we will ask there.</p>`,
     { label: 'Go to your dashboard', url: `${APP_URL}/dashboard` }
   ),
 });
@@ -117,5 +117,15 @@ export const applicationUnderReviewEmail = (name: string) => ({
      <p>Your membership application has been received and is now <strong>under review</strong> by the MISA Zambia Secretariat.</p>
      <p>We'll let you know as soon as a decision is made. You can check your status anytime on your dashboard.</p>`,
     { label: 'View my application', url: process.env.APP_BASE_URL || 'https://misamembership.online' }
+  ),
+});
+
+export const draftReminderEmail = (name: string, continueUrl: string) => ({
+  subject: 'Finish your MISA Zambia membership application',
+  html: shell(
+    `Hello ${name}, your application is waiting`,
+    `<p>You created an account on the MISA Zambia Membership Platform but have not yet submitted your membership application.</p>
+     <p>Sign in to pick up where you left off. It only takes a few minutes, and anything you already entered is saved.</p>`,
+    { label: 'Continue my application', url: continueUrl }
   ),
 });

@@ -14,8 +14,8 @@ import multer from 'multer';
 import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapCollectionStatus, type PrimePayCallbackPayload } from './primePayIntegration';
 import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
-import { sendEmail } from './mailer';
-import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail } from './emailTemplates';
+import { sendEmail, isEmailConfigured } from './mailer';
+import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -1708,6 +1708,85 @@ app.post('/api/applications/:id/under-review', requireAdmin, async (req, res) =>
       sendEmail(application.email, e.subject, e.html).catch(() => {});
     }
     res.json(application);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// ─── Admin: remind members who signed up but never submitted their application ──────────────
+// Each person is reminded at most once per DRAFT_REMINDER_COOLDOWN_DAYS, in limited batches so a
+// free SMTP plan's daily cap is not exceeded. Suspended accounts are skipped.
+const DRAFT_REMINDER_COOLDOWN_DAYS = 7;
+const draftReminderWhere = (): Prisma.userWhereInput => ({
+  role: 'member',
+  membershipStatus: { not: 'suspended' },
+  OR: [{ registrationStatus: 'draft' }, { registrationStatus: null }],
+  AND: [{
+    OR: [
+      { lastReminderAt: null },
+      { lastReminderAt: { lt: new Date(Date.now() - DRAFT_REMINDER_COOLDOWN_DAYS * 24 * 60 * 60 * 1000) } },
+    ],
+  }],
+});
+
+app.get('/api/admin/draft-reminders', requireAdmin, async (_req, res) => {
+  try {
+    const eligible = await prisma.user.count({ where: draftReminderWhere() });
+    res.json({ eligible, emailConfigured: isEmailConfigured(), cooldownDays: DRAFT_REMINDER_COOLDOWN_DAYS });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/admin/draft-reminders', requireAdmin, async (req, res) => {
+  try {
+    if (!isEmailConfigured()) {
+      return res.status(409).json({ error: 'Email is not configured on the server, so reminders cannot be sent yet.' });
+    }
+    const limit = Math.min(Math.max(parseInt(String(req.body?.limit ?? 100), 10) || 100, 1), 250);
+    const where = draftReminderWhere();
+    const batch = await prisma.user.findMany({
+      where,
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+      select: { id: true, email: true, firstName: true, lastName: true, password: true },
+    });
+
+    let sent = 0;
+    let failed = 0;
+    for (const m of batch) {
+      try {
+        if (!m.password) {
+          // No password yet (account added by an admin): they need a set-password link, not a login link.
+          await sendSetPasswordInvite(m);
+          sent++;
+        } else {
+          const e = draftReminderEmail(`${m.firstName} ${m.lastName}`, `${APP_BASE_URL}/login`);
+          const r = await sendEmail(m.email, e.subject, e.html);
+          if (r.sent) sent++; else { failed++; continue; }
+        }
+        await prisma.user.update({ where: { id: m.id }, data: { lastReminderAt: new Date() } });
+      } catch (e) {
+        failed++;
+        console.error('Draft reminder failed for', m.email, e);
+      }
+      await new Promise((r) => setTimeout(r, 250)); // be gentle with the mail server
+    }
+
+    const remaining = await prisma.user.count({ where });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    await logAction({
+      action: 'draft-reminders.send',
+      category: 'admin',
+      userId: actor?.id,
+      userName: actor?.email || 'admin',
+      userEmail: actor?.email || '',
+      userRole: 'admin',
+      description: `Sent ${sent} draft-application reminder email(s); ${failed} failed; ${remaining} still eligible`,
+      severity: 'info',
+    });
+    res.json({ attempted: batch.length, sent, failed, remaining });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

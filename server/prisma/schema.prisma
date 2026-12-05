@@ -186,6 +186,7 @@ model user {
   createdAt                    DateTime  @default(now())
   updatedAt                    DateTime  @updatedAt
   lastLogin                    DateTime?
+  lastReminderAt               DateTime?
   registrationStatus           String?
   registrationDate             DateTime?
   approvalDate                 DateTime?

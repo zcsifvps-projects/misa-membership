@@ -521,6 +521,14 @@ class MemberService {
     });
   }
 
+  async getDraftReminderStatus(): Promise<{ eligible: number; emailConfigured: boolean; cooldownDays: number }> {
+    return fetchJson(`${API_BASE}/admin/draft-reminders`, { method: 'GET' });
+  }
+
+  async sendDraftReminders(limit = 100): Promise<{ attempted: number; sent: number; failed: number; remaining: number }> {
+    return fetchJson(`${API_BASE}/admin/draft-reminders`, { method: 'POST', body: JSON.stringify({ limit }) });
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async getMyApplication(): Promise<any | null> {
     try {

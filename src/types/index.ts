@@ -233,6 +233,9 @@ export interface RegistrationApplication {
   secondaryContactEmail?: string;
   mediaPlatformType?: string;
   numberOfStaff?: number;
+  province?: string;
+  district?: string;
+  expectedGraduation?: string;
 }
 
 export interface Document {

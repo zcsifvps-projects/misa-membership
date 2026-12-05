@@ -723,6 +723,7 @@ class MemberService {
   async getMobileMoneyCollectionStatus(referenceId: string): Promise<{
     referenceId: string;
     status: Payment['status'];
+    message?: string;
     provider: MobileMoneyProviderResponse;
   } | null> {
     try {

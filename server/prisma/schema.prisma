@@ -146,6 +146,7 @@ model subscription {
   startDate DateTime @default(now())
   endDate   DateTime
   autoRenew Boolean  @default(true)
+  renewalReminderStage Int @default(0)
   amount    Float
   currency  String   @default("ZMW")
   createdAt DateTime @default(now())

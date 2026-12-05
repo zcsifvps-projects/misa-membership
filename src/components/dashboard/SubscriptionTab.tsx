@@ -168,6 +168,7 @@ export const SubscriptionTab = ({
       toast.success('Check your phone and approve the payment prompt. You may receive it more than once until you approve, cancel, or it times out.');
       setProcessingTier(null);
       let completed = false;
+      let failedReported = false;
       for (let attempt = 0; attempt < 24; attempt++) {
         await sleep(5000);
         const statusResult = await memberService.getMobileMoneyCollectionStatus(referenceId);
@@ -179,9 +180,9 @@ export const SubscriptionTab = ({
           toast.success(`${tierConfig.name} plan activated!`);
           break;
         }
-        if (statusResult?.status === 'failed') { toast.error('Payment failed or cancelled.'); break; }
+        if (statusResult?.status === 'failed') { toast.error(statusResult.message || 'Payment failed or cancelled.', { duration: 12000 }); failedReported = true; break; }
       }
-      if (!completed) toast.info('No confirmation yet. If you approved it, your plan will activate automatically once the payment clears. If you cancelled, you can simply try again.');
+      if (!completed && !failedReported) toast.info('No confirmation yet. If you approved it, your plan will activate automatically once the payment clears. If you cancelled, you can simply try again.');
     } catch (error) {
       toast.dismiss(loadingToastId);
       toast.error(error instanceof Error ? error.message : 'Payment error');
@@ -205,7 +206,7 @@ export const SubscriptionTab = ({
         await Promise.all([loadSubscriptionData(), refreshUser()]);
         setStats(await memberService.getMemberStats());
       } else if (statusResult?.status === 'failed') {
-        toast.dismiss(loadingToastId); toast.error('Payment failed.');
+        toast.dismiss(loadingToastId); toast.error(statusResult.message || 'Payment failed.', { duration: 12000 });
       } else {
         toast.dismiss(loadingToastId); toast.info('Still pending. Approve on your phone.');
       }

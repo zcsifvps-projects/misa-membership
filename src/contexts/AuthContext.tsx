@@ -44,28 +44,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const validateToken = async (token: string) => {
+    // Only a real "you are not logged in" answer (401/403) discards the saved token. Before, a slow or
+    // restarting server, a 5xx error or a dropped connection wiped it, which logged people out on refresh.
+    // Now we retry a few times and keep the token if the server simply cannot be reached.
     try {
-      const response = await fetch('/api/auth/me', {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const userWithPermissions = {
-          ...data.user,
-          permissions: getPermissionsForRole(data.user.role),
-        };
-        setUser(userWithPermissions);
-        localStorage.setItem('authToken', token);
-      } else {
-        localStorage.removeItem('authToken');
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await fetch('/api/auth/me', {
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+          });
+          if (response.ok) {
+            const data = await response.json();
+            setUser({
+              ...data.user,
+              permissions: getPermissionsForRole(data.user.role),
+            });
+            localStorage.setItem('authToken', token);
+            return;
+          }
+          if (response.status === 401 || response.status === 403) {
+            localStorage.removeItem('authToken');
+            return;
+          }
+        } catch (error) {
+          console.error('Token validation attempt failed:', error);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500));
       }
-    } catch (error) {
-      console.error('Token validation failed:', error);
-      localStorage.removeItem('authToken');
+      // Still unreachable: keep the token so the next refresh works once the server is back.
     } finally {
       setIsLoading(false);
     }

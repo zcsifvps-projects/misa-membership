@@ -129,3 +129,15 @@ export const draftReminderEmail = (name: string, continueUrl: string) => ({
     { label: 'Continue my application', url: continueUrl }
   ),
 });
+
+export const renewalReminderEmail = (name: string, daysLeft: number, endDate: Date, renewUrl: string) => ({
+  subject: daysLeft <= 7
+    ? `Your MISA Zambia membership expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`
+    : 'Your MISA Zambia membership is due for renewal soon',
+  html: shell(
+    `Hello ${name}, time to renew`,
+    `<p>Your MISA Zambia membership expires on <strong>${endDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</strong> (${daysLeft} day${daysLeft === 1 ? '' : 's'} from now).</p>
+     <p>Renew from your dashboard with mobile money to stay a member without a break. Your certificate and member number stay the same.</p>`,
+    { label: 'Renew my membership', url: renewUrl }
+  ),
+});

@@ -146,7 +146,7 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
 
       {isCreating && (
         <Card className="border-none shadow-2xl bg-white overflow-hidden animate-in fade-in zoom-in-95 duration-500">
-          <div className="h-2 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600" />
+          <div className="h-2 bg-blue-600" />
           <CardHeader className="pb-4">
             <CardTitle className="text-xl">Dispatch Announcement</CardTitle>
             <CardDescription>Draft your message and select your target audience.</CardDescription>
@@ -310,7 +310,7 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
               announcements.map((announcement) => (
                 <div 
                   key={announcement.id} 
-                  className="group relative bg-white rounded-2xl border border-gray-100 p-6 shadow-sm hover:shadow-md transition-all duration-300 ring-offset-2 hover:ring-2 hover:ring-blue-100"
+                  className="group relative bg-white rounded-xl border border-gray-100 p-6 shadow-sm"
                 >
                   <div className="flex justify-between items-start">
                     <div className="flex-1">

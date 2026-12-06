@@ -51,7 +51,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
   );
 
   return (
-    <div className={`fixed inset-y-0 left-0 z-30 w-64 bg-white border-r border-gray-200 flex flex-col transition-transform duration-300 ease-in-out ${isOpen ? "translate-x-0" : "-translate-x-full"} lg:relative lg:inset-y-auto lg:left-auto lg:z-auto lg:translate-x-0 lg:flex lg:shrink-0`}>
+    <div className={`fixed inset-y-0 left-0 z-30 w-64 bg-white border-r border-gray-200 flex flex-col transition-transform duration-300 ease-drawer ${isOpen ? "translate-x-0" : "-translate-x-full"} lg:relative lg:inset-y-auto lg:left-auto lg:z-auto lg:translate-x-0 lg:flex lg:shrink-0`}>
       <div className="p-6 border-b border-gray-200 relative">
         <button className="absolute top-3 right-3 lg:hidden text-gray-400 hover:text-gray-600" onClick={onClose}><X className="h-5 w-5" /></button>
         <div className="flex flex-col items-center justify-center gap-2">

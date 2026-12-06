@@ -108,7 +108,7 @@ export const BackupManager = () => {
     <div className="space-y-6 min-w-0 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Backup &amp; Recovery</h2>
+          <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Backup &amp; Recovery</h2>
           <p className="text-gray-600 mt-1">Create and download full backups of the platform database.</p>
         </div>
         <div className="flex gap-2">

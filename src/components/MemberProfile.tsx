@@ -260,7 +260,7 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
     <div className="space-y-6 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-xl sm:text-2xl font-bold text-gray-900 truncate">Member Profile</h2>
+          <h2 className="text-xl sm:text-2xl font-semibold tabular-nums tracking-tight text-gray-900 truncate">Member Profile</h2>
           <p className="text-gray-600 mt-1 text-sm">
             {isOwnProfile ? 'Manage your profile and documents' : 'View member profile'}
           </p>

@@ -374,7 +374,7 @@ export const AuditLogViewer = () => {
               <BarChart3 className="h-4 w-4 text-blue-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{summary.totalActions}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight">{summary.totalActions}</div>
               <p className="text-xs text-gray-600 mt-1">Last 30 days</p>
             </CardContent>
           </Card>
@@ -385,7 +385,7 @@ export const AuditLogViewer = () => {
               <User className="h-4 w-4 text-green-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{summary.uniqueUsers}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight">{summary.uniqueUsers}</div>
               <p className="text-xs text-gray-600 mt-1">Active users</p>
             </CardContent>
           </Card>
@@ -396,7 +396,7 @@ export const AuditLogViewer = () => {
               <TrendingUp className="h-4 w-4 text-purple-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">
+              <div className="text-2xl font-semibold tabular-nums tracking-tight">
                 {Object.entries(summary.actionsByCategory)
                   .sort(([,a], [,b]) => b - a)[0]?.[0] || 'N/A'}
               </div>
@@ -410,7 +410,7 @@ export const AuditLogViewer = () => {
               <Calendar className="h-4 w-4 text-amber-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">
+              <div className="text-2xl font-semibold tabular-nums tracking-tight">
                 {Math.round(summary.totalActions / 30)}
               </div>
               <p className="text-xs text-gray-600 mt-1">Actions per day</p>
@@ -435,7 +435,7 @@ export const AuditLogViewer = () => {
                       </div>
                       <div className="w-full bg-gray-200 rounded-full h-2">
                         <div 
-                          className="bg-gradient-to-r from-blue-600 to-indigo-600 h-2 rounded-full" 
+                          className="bg-blue-600 h-2 rounded-full" 
                           style={{ width: `${(count / summary.totalActions) * 100}%` }}
                         />
                       </div>
@@ -477,7 +477,7 @@ export const AuditLogViewer = () => {
     <div className="space-y-6 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Audit Logs & Activity Tracking</h2>
+          <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Audit Logs & Activity Tracking</h2>
           <p className="text-gray-600 mt-1">
             Comprehensive audit trail and activity monitoring
           </p>

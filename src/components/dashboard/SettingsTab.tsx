@@ -96,7 +96,7 @@ export const SettingsTab = () => {
   return (
     <div className="space-y-6 min-w-0 max-w-3xl">
       <div>
-        <h2 className="text-2xl font-bold text-gray-900">Certificate Settings</h2>
+        <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Certificate Settings</h2>
         <p className="text-gray-600 mt-1">Manage the signatories shown on membership certificates.</p>
       </div>
       <Card>

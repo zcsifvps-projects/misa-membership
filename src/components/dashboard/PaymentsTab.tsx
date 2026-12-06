@@ -43,7 +43,7 @@ export const PaymentsTab = () => {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Payments</h2>
+          <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Payments</h2>
           <p className="text-gray-500 mt-1">All membership payments, most recent first.</p>
         </div>
       </div>
@@ -55,17 +55,17 @@ export const PaymentsTab = () => {
             <Coins className="h-4 w-4 text-green-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold text-gray-900">ZMW {totalReceived.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">ZMW {totalReceived.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             <p className="text-xs text-gray-500">{completed.length} completed payment{completed.length === 1 ? '' : 's'}</p>
           </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm font-medium text-gray-700">Total Records</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold text-gray-900">{payments.length}</div></CardContent>
+          <CardContent><div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{payments.length}</div></CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm font-medium text-gray-700">Pending</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold text-gray-900">{payments.filter((p) => (p.status || '').toLowerCase() === 'pending').length}</div></CardContent>
+          <CardContent><div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{payments.filter((p) => (p.status || '').toLowerCase() === 'pending').length}</div></CardContent>
         </Card>
       </div>
 

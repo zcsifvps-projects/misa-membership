@@ -21,6 +21,7 @@ interface OverviewTabProps {
   isAdmin: boolean;
   canAccessMemberFeatures: boolean;
   stats: MemberStats;
+  statsReady?: boolean;
   announcements: Announcement[];
   certificate: unknown;
   setActiveTab: (tab: string) => void;
@@ -32,6 +33,7 @@ export const OverviewTab = ({
   isAdmin,
   canAccessMemberFeatures,
   stats,
+  statsReady = true,
   announcements,
   certificate,
   setActiveTab,
@@ -96,30 +98,30 @@ export const OverviewTab = ({
     <div className="space-y-6 min-w-0">
       {isAdmin ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-          <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-100">
+          <Card className="bg-blue-50 border-blue-100">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium text-gray-700">Total Members</CardTitle>
               <Users className="h-4 w-4 text-blue-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-gray-900">{stats.totalMembers}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{statsReady ? stats.totalMembers : <Skeleton className="h-8 w-16" />}</div>
               <p className="text-xs text-blue-600">+{stats.newMembersThisMonth} this month</p>
             </CardContent>
           </Card>
 
-          <Card className="bg-gradient-to-br from-green-50 to-emerald-50 border-green-100">
+          <Card className="bg-green-50 border-green-100">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium text-gray-700">Active Members</CardTitle>
               <Users className="h-4 w-4 text-green-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-gray-900">{stats.activeMembers}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{statsReady ? stats.activeMembers : <Skeleton className="h-8 w-16" />}</div>
               <p className="text-xs text-green-600">{stats.totalMembers > 0 ? Math.round((stats.activeMembers / stats.totalMembers) * 100) : 0}% active</p>
             </CardContent>
           </Card>
 
           <Card
-            className={"bg-gradient-to-br from-purple-50 to-violet-50 border-purple-100 " + (isAdmin ? "cursor-pointer transition-shadow hover:shadow-md" : "")}
+            className={"bg-purple-50 border-purple-100 " + (isAdmin ? "cursor-pointer transition-shadow hover:shadow-md" : "")}
             onClick={isAdmin ? () => setActiveTab('payments') : undefined}
           >
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -127,18 +129,18 @@ export const OverviewTab = ({
               <Coins className="h-4 w-4 text-purple-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-gray-900">ZMW {stats.revenueThisMonth.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{statsReady ? `ZMW ${stats.revenueThisMonth.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : <Skeleton className="h-8 w-32" />}</div>
               <p className="text-xs text-purple-600">{isAdmin ? 'This month · view all payments' : 'This month'}</p>
             </CardContent>
           </Card>
 
-          <Card className="bg-gradient-to-br from-amber-50 to-orange-50 border-amber-100">
+          <Card className="bg-amber-50 border-amber-100">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium text-gray-700">Pending Approvals</CardTitle>
               <Calendar className="h-4 w-4 text-amber-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-gray-900">{stats.pendingApprovals}</div>
+              <div className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">{statsReady ? stats.pendingApprovals : <Skeleton className="h-8 w-16" />}</div>
               <p className="text-xs text-amber-600">Requires review</p>
             </CardContent>
           </Card>
@@ -146,7 +148,7 @@ export const OverviewTab = ({
       ) : (
         <>
         {isDraftMember && (
-          <div className="md:col-span-2 rounded-lg border border-blue-200 bg-gradient-to-r from-blue-50 to-indigo-50 p-4 flex items-center justify-between flex-wrap gap-3">
+          <div className="md:col-span-2 rounded-lg border border-blue-200 bg-blue-50 p-4 flex items-center justify-between flex-wrap gap-3">
             <div>
               <p className="font-semibold text-blue-900">Welcome to MISA Zambia!</p>
               <p className="text-sm text-blue-700">Complete your membership application to get started.</p>
@@ -171,7 +173,7 @@ export const OverviewTab = ({
           </div>
         )}
         {isApprovedMember && !isActiveMember && (
-          <div className="md:col-span-2 rounded-lg border border-green-200 bg-gradient-to-r from-green-50 to-emerald-50 p-4 flex items-center justify-between flex-wrap gap-3">
+          <div className="md:col-span-2 rounded-lg border border-green-200 bg-green-50 p-4 flex items-center justify-between flex-wrap gap-3">
             <div>
               <p className="font-semibold text-green-900">Application Approved!</p>
               <p className="text-sm text-green-700">Activate your membership to receive your certificate and member benefits.</p>
@@ -180,7 +182,7 @@ export const OverviewTab = ({
           </div>
         )}
         {isActiveMember && (
-          <div className="md:col-span-2 rounded-lg border border-blue-200 bg-gradient-to-r from-blue-50 to-indigo-50 p-4 flex items-center justify-between flex-wrap gap-3">
+          <div className="md:col-span-2 rounded-lg border border-blue-200 bg-blue-50 p-4 flex items-center justify-between flex-wrap gap-3">
             <div>
               <p className="font-semibold text-blue-900">Active Member{user.memberNumber ? ` — ${user.memberNumber}` : ''}</p>
               <p className="text-sm text-blue-700">Your membership is active.</p>
@@ -207,7 +209,7 @@ export const OverviewTab = ({
           </div>
         )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card className="bg-gradient-to-br from-blue-50 to-indigo-50 border-blue-100">
+          <Card className="bg-blue-50 border-blue-100">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium text-gray-700">My Membership</CardTitle>
               <Users className="h-4 w-4 text-blue-600" />
@@ -225,7 +227,7 @@ export const OverviewTab = ({
               <p className="text-xs text-gray-600 mt-2">This section only shows your account details.</p>
             </CardContent>
           </Card>
-          <Card className="bg-gradient-to-br from-emerald-50 to-green-50 border-emerald-100">
+          <Card className="bg-emerald-50 border-emerald-100">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium text-gray-700">Quick Actions</CardTitle>
               <Award className="h-4 w-4 text-emerald-600" />
@@ -274,7 +276,7 @@ export const OverviewTab = ({
                     <div key={member.id} className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
                         <Avatar className="h-10 w-10">
-                          <AvatarFallback className="bg-gradient-to-br from-blue-100 to-indigo-100 text-blue-600">
+                          <AvatarFallback className="bg-blue-100 text-blue-600">
                             {member.firstName[0]}{member.lastName[0]}
                           </AvatarFallback>
                         </Avatar>
@@ -305,7 +307,7 @@ export const OverviewTab = ({
           <CardContent>
             <div className="flex items-center gap-4 mb-6">
               <Avatar className="h-16 w-16">
-                <AvatarFallback className="bg-gradient-to-br from-blue-100 to-indigo-100 text-blue-600 text-xl">
+                <AvatarFallback className="bg-blue-100 text-blue-600 text-xl">
                   {user.firstName[0]}{user.lastName[0]}
                 </AvatarFallback>
               </Avatar>
@@ -355,7 +357,7 @@ export const OverviewTab = ({
         </Card>
 
         <Card className="lg:col-span-2">
-          <CardHeader className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-t-lg">
+          <CardHeader className="bg-blue-600 text-white rounded-t-lg">
             <div className="flex items-center gap-2">
               <Megaphone className="h-5 w-5" />
               <CardTitle>Latest Announcements</CardTitle>
@@ -367,7 +369,7 @@ export const OverviewTab = ({
                 <p className="text-center py-8 text-gray-500 text-sm italic">No recent announcements.</p>
               ) : (
                 announcements.slice(0, 3).map((announcement) => (
-                  <div key={announcement.id} className="p-4 rounded-xl border border-blue-50 bg-blue-50/30 hover:bg-white hover:shadow-md transition-all duration-300">
+                  <div key={announcement.id} className="p-4 rounded-xl border border-blue-50 bg-blue-50/30">
                     <div className="flex justify-between items-start mb-2">
                       <h4 className="font-bold text-blue-900">{announcement.title}</h4>
                       <span className="text-[10px] text-gray-400 font-medium">

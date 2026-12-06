@@ -250,11 +250,11 @@ export const RegistrationApproval = () => {
   );
 
   const ApplicationCard = ({ application }: { application: RegistrationApplication }) => (
-    <Card className="hover:shadow-md transition-shadow">
+    <Card>
       <CardContent className="p-6">
         <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-2 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 shrink-0 bg-gradient-to-br from-blue-100 to-indigo-100 rounded-full flex items-center justify-center">
+            <div className="w-10 h-10 shrink-0 bg-blue-100 rounded-full flex items-center justify-center">
               <span className="text-sm font-semibold text-blue-600">
                 {application.firstName[0]}{application.lastName[0]}
               </span>
@@ -526,7 +526,7 @@ export const RegistrationApproval = () => {
           <div className="flex flex-col sm:flex-row gap-3">
             <Button
               onClick={() => handleApprove(selectedApplication.id)}
-              className="flex-1 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 font-bold py-6 text-sm"
+              className="flex-1 bg-green-600 hover:bg-green-700 font-bold py-6 text-sm"
             >
               <UserCheck className="w-5 h-5 mr-2" />
               Approve KYC & Create Account
@@ -583,7 +583,7 @@ export const RegistrationApproval = () => {
       <DraftReminders />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Registration Approvals</h2>
+          <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Registration Approvals</h2>
           <p className="text-gray-600 mt-1">
             Review and manage membership registration applications
           </p>

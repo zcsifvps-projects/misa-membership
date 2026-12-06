@@ -245,7 +245,7 @@ export const MemberManagement = () => {
           <Users className="h-4 w-4 text-blue-600" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{stats?.totalMembers || 0}</div>
+          <div className="text-2xl font-semibold tabular-nums tracking-tight">{stats?.totalMembers || 0}</div>
           <p className="text-xs text-blue-600">+{stats?.newMembersThisMonth || 0} this month</p>
         </CardContent>
       </Card>
@@ -256,7 +256,7 @@ export const MemberManagement = () => {
           <TrendingUp className="h-4 w-4 text-green-600" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{stats?.activeMembers || 0}</div>
+          <div className="text-2xl font-semibold tabular-nums tracking-tight">{stats?.activeMembers || 0}</div>
           <p className="text-xs text-green-600">
             {stats?.totalMembers ? Math.round((stats.activeMembers / stats.totalMembers) * 100) : 0}% active
           </p>
@@ -269,7 +269,7 @@ export const MemberManagement = () => {
           <Clock className="h-4 w-4 text-amber-600" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{stats?.pendingApprovals || 0}</div>
+          <div className="text-2xl font-semibold tabular-nums tracking-tight">{stats?.pendingApprovals || 0}</div>
           <p className="text-xs text-amber-600">Requires review</p>
         </CardContent>
       </Card>
@@ -280,7 +280,7 @@ export const MemberManagement = () => {
           <TrendingDown className="h-4 w-4 text-red-600" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{stats?.byStatus?.suspended || 0}</div>
+          <div className="text-2xl font-semibold tabular-nums tracking-tight">{stats?.byStatus?.suspended || 0}</div>
           <p className="text-xs text-red-600">Inactive members</p>
         </CardContent>
       </Card>
@@ -291,7 +291,7 @@ export const MemberManagement = () => {
     <div className="space-y-6 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Member Management</h2>
+          <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Member Management</h2>
           <p className="text-gray-600 mt-1">
             Manage member profiles, status, and lifecycle
           </p>

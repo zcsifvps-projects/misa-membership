@@ -86,7 +86,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold text-gray-900">Analytics & Reports</h2>
+      <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Analytics & Reports</h2>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <Card>
@@ -95,7 +95,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
             <Coins className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">ZMW {stats.revenueThisYear.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+            <div className="text-2xl font-semibold tabular-nums tracking-tight">ZMW {stats.revenueThisYear.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             <p className="text-xs text-muted-foreground">Year to date</p>
           </CardContent>
         </Card>
@@ -105,7 +105,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
             <Clock className={`h-4 w-4 ${stats.expiringSoon > 0 ? 'text-amber-600' : 'text-muted-foreground'}`} />
           </CardHeader>
           <CardContent>
-            <div className={`text-2xl font-bold ${stats.expiringSoon > 0 ? 'text-amber-700' : ''}`}>{stats.expiringSoon}</div>
+            <div className={`text-2xl font-semibold tabular-nums tracking-tight ${stats.expiringSoon > 0 ? 'text-amber-700' : ''}`}>{stats.expiringSoon}</div>
             <p className="text-xs text-muted-foreground">Memberships expiring in 30 days</p>
           </CardContent>
         </Card>
@@ -116,7 +116,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
             <TrendingUp className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">+{stats.newMembersThisMonth}</div>
+            <div className="text-2xl font-semibold tabular-nums tracking-tight">+{stats.newMembersThisMonth}</div>
             <p className="text-xs text-muted-foreground">This month</p>
           </CardContent>
         </Card>
@@ -127,7 +127,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
             <Users className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{Math.round((stats.activeMembers / Math.max(stats.totalMembers, 1)) * 100)}%</div>
+            <div className="text-2xl font-semibold tabular-nums tracking-tight">{Math.round((stats.activeMembers / Math.max(stats.totalMembers, 1)) * 100)}%</div>
             <p className="text-xs text-muted-foreground">Member engagement</p>
           </CardContent>
         </Card>
@@ -138,7 +138,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
             <BarChart3 className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{stats.expiredMembers}</div>
+            <div className="text-2xl font-semibold tabular-nums tracking-tight">{stats.expiredMembers}</div>
             <p className="text-xs text-muted-foreground">Subscriptions lapsed</p>
           </CardContent>
         </Card>
@@ -164,7 +164,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
                     </div>
                     <div className="w-full bg-gray-200 rounded-full h-2">
                       <div
-                        className="bg-gradient-to-r from-blue-600 to-indigo-600 h-2 rounded-full"
+                        className="bg-blue-600 h-2 rounded-full"
                         style={{ width: percentage + '%' }}
                       />
                     </div>

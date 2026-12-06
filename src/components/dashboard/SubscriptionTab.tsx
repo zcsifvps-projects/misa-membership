@@ -161,11 +161,10 @@ export const SubscriptionTab = ({
         email: user.email, tier: tierConfig.tier as MembershipTier, billingPeriod: tierConfig.billingPeriod as 'monthly' | 'yearly'
       });
       if (!result?.provider?.referenceId) {
-        toast.dismiss(loadingToastId); toast.error('Failed to initiate payment.'); setProcessingTier(null); return;
+        toast.error('Failed to initiate payment.', { id: loadingToastId }); setProcessingTier(null); return;
       }
       const referenceId = result.provider.referenceId;
-      toast.dismiss(loadingToastId);
-      toast.success('Check your phone and approve the payment prompt. You may receive it more than once until you approve, cancel, or it times out.');
+      toast.success('Check your phone and approve the payment prompt. You may receive it more than once until you approve, cancel, or it times out.', { id: loadingToastId, duration: 10000 });
       setProcessingTier(null);
       let completed = false;
       let failedReported = false;
@@ -184,8 +183,7 @@ export const SubscriptionTab = ({
       }
       if (!completed && !failedReported) toast.info('No confirmation yet. If you approved it, your plan will activate automatically once the payment clears. If you cancelled, you can simply try again.');
     } catch (error) {
-      toast.dismiss(loadingToastId);
-      toast.error(error instanceof Error ? error.message : 'Payment error');
+      toast.error(error instanceof Error ? error.message : 'Payment error', { id: loadingToastId });
     } finally { setProcessingTier(null); }
   };
 
@@ -201,16 +199,15 @@ export const SubscriptionTab = ({
         if (planByDescription) {
           await memberService.activateSubscriptionFromMobileMoney({ userId: user.id, tier: planByDescription.tier as MembershipTier, billingPeriod, referenceId });
         }
-        toast.dismiss(loadingToastId);
-        toast.success('Payment confirmed! Subscription active.');
+        toast.success('Payment confirmed! Subscription active.', { id: loadingToastId });
         await Promise.all([loadSubscriptionData(), refreshUser()]);
         setStats(await memberService.getMemberStats());
       } else if (statusResult?.status === 'failed') {
-        toast.dismiss(loadingToastId); toast.error(statusResult.message || 'Payment failed.', { duration: 12000 });
+        toast.error(statusResult.message || 'Payment failed.', { id: loadingToastId, duration: 12000 });
       } else {
-        toast.dismiss(loadingToastId); toast.info('Still pending. Approve on your phone.');
+        toast.info('Still pending. Approve on your phone.', { id: loadingToastId });
       }
-    } catch { toast.dismiss(loadingToastId); toast.error('Could not verify payment.'); }
+    } catch { toast.error('Could not verify payment.', { id: loadingToastId }); }
   };
 
   // ============ ADMIN VIEW ============
@@ -218,7 +215,7 @@ export const SubscriptionTab = ({
     return (
       <div className="space-y-6 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Membership Tier Management</h2>
+          <h2 className="text-xl sm:text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Membership Tier Management</h2>
           <Button onClick={() => setShowAddForm(true)} className="bg-blue-600 hover:bg-blue-700 text-white">
             <Plus className="mr-2 h-4 w-4" /> Add Tier
           </Button>
@@ -316,7 +313,7 @@ export const SubscriptionTab = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <p className="text-2xl font-bold text-blue-600">ZMW {tier.price} <span className="text-sm font-normal text-gray-500">/ {tier.billingPeriod}</span></p>
+                      <p className="text-2xl font-semibold tabular-nums tracking-tight text-blue-600">ZMW {tier.price} <span className="text-sm font-normal text-gray-500">/ {tier.billingPeriod}</span></p>
                       <Separator />
                       <ul className="space-y-1">
                         {tier.features.map((f, i) => (
@@ -343,7 +340,7 @@ export const SubscriptionTab = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Subscription & Membership</h2>
+        <h2 className="text-xl sm:text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Subscription & Membership</h2>
         {isApproved ? (
           <Badge className="bg-green-100 text-green-800 border-green-200">KYC Verified</Badge>
         ) : (
@@ -390,7 +387,7 @@ export const SubscriptionTab = ({
           <CardHeader>
             <CardTitle className="text-base sm:text-lg flex flex-wrap justify-between items-center gap-2">
               Current Plan
-              {isPendingActivation && <Badge className="bg-amber-100 text-amber-800 border-amber-200 animate-pulse text-xs">Awaiting Payment</Badge>}
+              {isPendingActivation && <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-xs">Awaiting Payment</Badge>}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -416,7 +413,7 @@ export const SubscriptionTab = ({
             ) : (
               <Button
                 disabled={!isApproved}
-                className={`w-full text-sm ${isApproved ? 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700' : 'bg-gray-200 text-gray-500'}`}
+                className={`w-full text-sm ${isApproved ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-200 text-gray-500'}`}
                 onClick={() => {
                   setIsActivationMode(true);
                   availablePlansRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });

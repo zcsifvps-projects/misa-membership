@@ -215,14 +215,14 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
       {members.map((member) => (
         <Card
           key={member.id}
-          className="hover:shadow-md transition-shadow cursor-pointer hover:bg-gray-50"
+          className="cursor-pointer transition-colors duration-150 hover:bg-gray-50 active:bg-gray-100"
           onClick={() => handleMemberClick(member)}
         >
           <CardContent className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-4">
                 <Avatar className="h-12 w-12">
-                  <AvatarFallback className="bg-gradient-to-br from-blue-100 to-indigo-100 text-blue-600 text-lg">
+                  <AvatarFallback className="bg-blue-100 text-blue-600 text-lg">
                     {member.firstName[0]}{member.lastName[0]}
                   </AvatarFallback>
                 </Avatar>
@@ -313,7 +313,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-4">
                 <Avatar className="h-16 w-16">
-                  <AvatarFallback className="bg-gradient-to-br from-blue-100 to-indigo-100 text-blue-600 text-xl">
+                  <AvatarFallback className="bg-blue-100 text-blue-600 text-xl">
                     {selectedMember.firstName[0]}{selectedMember.lastName[0]}
                   </AvatarFallback>
                 </Avatar>

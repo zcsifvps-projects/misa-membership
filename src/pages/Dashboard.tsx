@@ -144,13 +144,16 @@ const Dashboard = () => {
     }
   }, [user]);
 
+  const [statsReady, setStatsReady] = useState(false);
   const loadStats = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!isAdmin) { setStatsReady(true); return; }
     try {
       const memberStats = await memberService.getMemberStats();
       setStats(memberStats);
     } catch (error) {
       console.error('Failed to load stats:', error);
+    } finally {
+      setStatsReady(true);
     }
   }, [isAdmin]);
 
@@ -194,6 +197,7 @@ const Dashboard = () => {
             isAdmin={isAdmin}
             canAccessMemberFeatures={canAccessMemberFeatures}
             stats={stats} 
+            statsReady={statsReady}
             announcements={announcements}
             certificate={certificate} 
             setActiveTab={setActiveTab}
@@ -272,12 +276,11 @@ const Dashboard = () => {
   return (
     <div className="flex h-screen bg-gray-50">
       {/* Mobile backdrop */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 z-20 bg-black/50 lg:hidden print:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-20 bg-black/40 transition-opacity duration-300 ease-out-strong lg:hidden print:hidden ${sidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+        onClick={() => setSidebarOpen(false)}
+      />
 
       <div className="print:hidden contents">
       <Sidebar

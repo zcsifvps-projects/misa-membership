@@ -1,6 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Bell, Megaphone, CheckCircle2, Clock } from 'lucide-react';
 import { Announcement } from '@/types';
 
@@ -11,7 +10,7 @@ interface NotificationsTabProps {
 export const NotificationsTab = ({ announcements }: NotificationsTabProps) => (
   <div className="space-y-6">
     <div className="flex flex-wrap justify-between items-center gap-3">
-      <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Notifications & Announcements</h2>
+      <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900 tracking-tight">Notifications & Announcements</h2>
       <Button variant="outline" size="sm">Mark all as read</Button>
     </div>
     
@@ -32,19 +31,16 @@ export const NotificationsTab = ({ announcements }: NotificationsTabProps) => (
             announcements.map((announcement) => (
               <div 
                 key={announcement.id} 
-                className="flex items-start gap-4 p-5 rounded-2xl bg-white border border-gray-50 shadow-sm hover:shadow-md hover:border-blue-100 transition-all duration-300 group relative overflow-hidden"
+                className="flex items-start gap-4 p-5 rounded-2xl bg-white border border-gray-50 shadow-sm relative overflow-hidden"
               >
-                <div className="absolute top-0 right-0 p-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <Badge className="bg-blue-50 text-blue-600 hover:bg-blue-50 border-none text-[10px]">NEW</Badge>
-                </div>
                 
-                <div className="w-12 h-12 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-inner group-hover:scale-110 transition-transform duration-300">
+                <div className="w-12 h-12 bg-blue-50 rounded-xl flex items-center justify-center flex-shrink-0">
                   <Megaphone className="w-6 h-6 text-blue-600" />
                 </div>
                 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between mb-1">
-                    <h4 className="font-bold text-gray-900 truncate pr-8 group-hover:text-blue-700 transition-colors">
+                    <h4 className="font-bold text-gray-900 truncate">
                       {announcement.title}
                     </h4>
                   </div>

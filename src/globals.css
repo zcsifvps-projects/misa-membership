@@ -119,3 +119,26 @@ html, body {
     background: #fff !important;
   }
 }
+
+/* ─── Motion + interaction polish ─────────────────────────────────────────────────────────── */
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* No ~300ms tap delay on touch devices, and no double-tap zoom on controls. */
+button, a, [role="button"], summary, label, select { touch-action: manipulation; }
+
+/* Popovers, selects, dropdowns and tooltips grow out of the control that opened them (modals stay centred). */
+[data-radix-popper-content-wrapper] > [data-state] { transform-origin: var(--radix-popper-transform-origin); }
+
+/* Anchor links glide, except for people who asked for less motion. */
+html { scroll-behavior: auto; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+/* The sticky landing-page nav is 6rem tall; without this the target heading hides underneath it. */
+section[id] { scroll-margin-top: 6rem; }
+
+@keyframes reveal-in { from { opacity: 0; transform: translateY(16px); } }
+@keyframes reveal-fade { from { opacity: 0; } }
+@keyframes faq-in { from { opacity: 0; transform: translateY(-4px); } }

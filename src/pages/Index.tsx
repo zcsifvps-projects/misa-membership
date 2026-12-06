@@ -17,14 +17,14 @@ const Index = () => {
     const els = document.querySelectorAll('.reveal');
     const io = new IntersectionObserver(
       (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('reveal-visible');
-            io.unobserve(entry.target);
-          }
+        // Elements that arrive together (a row of cards) enter 60ms apart, capped so nothing waits long.
+        entries.filter((e) => e.isIntersecting).forEach((entry, i) => {
+          (entry.target as HTMLElement).style.setProperty('--reveal-delay', `${Math.min(i, 5) * 60}ms`);
+          entry.target.classList.add('reveal-visible');
+          io.unobserve(entry.target);
         });
       },
-      { threshold: 0.12 }
+      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' }
     );
     els.forEach((el) => io.observe(el));
     return () => io.disconnect();
@@ -79,7 +79,7 @@ const Index = () => {
             </div>
             <div className="flex items-center gap-4">
               <Link to="/login"><Button variant="ghost" className="text-gray-700 hover:text-gray-900 transition-colors">Sign In</Button></Link>
-              <Link to="/register"><Button className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white transition-all hover:shadow-lg hover:-translate-y-0.5">Get Started</Button></Link>
+              <Link to="/register"><Button className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white">Get Started</Button></Link>
             </div>
           </div>
         </div>
@@ -87,13 +87,13 @@ const Index = () => {
 
       <section className="py-12 sm:py-20 px-4">
         <div className="max-w-7xl mx-auto text-center">
-          <h1 className="text-3xl sm:text-5xl md:text-6xl font-bold text-gray-900 mb-6 leading-tight">
+          <h1 className="text-3xl sm:text-5xl md:text-6xl font-bold text-gray-900 mb-6 leading-tight tracking-tight hero-in" style={{ '--i': 0 } as React.CSSProperties}>
             Welcome to<br />
             <span className="bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">MISA Zambia Membership Platform</span>
           </h1>
-          <p className="text-base sm:text-xl text-gray-600 max-w-3xl mx-auto mb-8">As a MISA Zambia member, you help build the strength and legitimacy we need to keep fighting for media freedom and freedom of expression in our country.</p>
-          <div className="flex justify-center">
-            <a href="#how-it-works"><Button size="lg" variant="outline" className="transition-all hover:-translate-y-0.5 hover:bg-blue-600 hover:text-white hover:border-blue-600">How It Works</Button></a>
+          <p className="text-base sm:text-xl text-gray-600 max-w-3xl mx-auto mb-8 hero-in" style={{ '--i': 1 } as React.CSSProperties}>As a MISA Zambia member, you help build the strength and legitimacy we need to keep fighting for media freedom and freedom of expression in our country.</p>
+          <div className="flex justify-center hero-in" style={{ '--i': 2 } as React.CSSProperties}>
+            <a href="#how-it-works"><Button size="lg" variant="outline" className="hover:bg-blue-600 hover:text-white hover:border-blue-600">How It Works</Button></a>
           </div>
         </div>
       </section>
@@ -102,12 +102,12 @@ const Index = () => {
         <div className="container mx-auto px-4">
           <div className="text-center mb-16 reveal">
             <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">Member Benefits</span>
-            <h2 className="mt-3 text-3xl md:text-4xl font-bold text-gray-900">Why Join MISA Zambia?</h2>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">Why Join MISA Zambia?</h2>
             <p className="mt-4 text-gray-600 max-w-2xl mx-auto text-lg">There are many benefits to becoming a MISA Zambia member, from legal support to professional development.</p>
           </div>
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
             {features.map((feature) => (
-              <Card key={feature.title} className="group h-full border border-slate-200 shadow-sm transition-all duration-300 hover:shadow-xl hover:border-blue-200 hover:-translate-y-1 reveal">
+              <Card key={feature.title} className="group h-full border border-slate-200 shadow-sm transition-[transform,box-shadow,border-color] duration-200 ease-out-strong hover:shadow-lg hover:border-blue-200 hover:-translate-y-0.5 reveal">
                 <CardContent className="p-6 text-center">
                   <div className="mb-4 mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600 transition-colors group-hover:bg-blue-600 group-hover:text-white"><feature.icon className="h-6 w-6" animateOnHover /></div>
                   <h3 className="text-lg font-semibold text-gray-900">{feature.title}</h3>
@@ -123,12 +123,12 @@ const Index = () => {
         <div className="container mx-auto px-4">
           <div className="text-center mb-16 reveal">
             <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">Eligibility</span>
-            <h2 className="mt-3 text-3xl md:text-4xl font-bold text-gray-900">Who Can Become a Member?</h2>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">Who Can Become a Member?</h2>
             <p className="mt-4 text-gray-600 max-w-2xl mx-auto text-lg">MISA Zambia welcomes members across the media community, in three categories.</p>
           </div>
           <div className="grid gap-6 md:grid-cols-3">
             {memberTypes.map((t) => (
-              <Card key={t.title} className="h-full border border-slate-200 shadow-sm transition-all duration-300 hover:shadow-xl hover:-translate-y-1 reveal">
+              <Card key={t.title} className="h-full border border-slate-200 shadow-sm transition-[transform,box-shadow] duration-200 ease-out-strong hover:shadow-lg hover:-translate-y-0.5 reveal">
                 <CardContent className="p-6">
                   <h3 className="text-xl font-bold text-gray-900 mb-3">{t.title}</h3>
                   <p className="text-gray-600 leading-relaxed mb-4">{t.body}</p>
@@ -144,12 +144,12 @@ const Index = () => {
         <div className="container mx-auto px-4">
           <div className="text-center mb-16 reveal">
             <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">Membership Fees</span>
-            <h2 className="mt-3 text-3xl md:text-4xl font-bold text-gray-900">Annual Membership Fees</h2>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">Annual Membership Fees</h2>
             <p className="mt-4 text-gray-600 max-w-2xl mx-auto text-lg">Individual fees are based on your years of experience with MISA Zambia.</p>
           </div>
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 max-w-5xl mx-auto">
             {fees.map((f) => (
-              <Card key={f.tier} className="border border-slate-200 shadow-sm transition-all duration-300 hover:shadow-xl hover:-translate-y-1 reveal">
+              <Card key={f.tier} className="border border-slate-200 shadow-sm transition-[transform,box-shadow] duration-200 ease-out-strong hover:shadow-lg hover:-translate-y-0.5 reveal">
                 <CardContent className="p-6 text-center">
                   <h3 className="text-lg font-semibold text-gray-900">{f.tier}</h3>
                   <p className="my-2 text-3xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">{f.price}</p>
@@ -165,7 +165,7 @@ const Index = () => {
         <div className="container mx-auto px-4">
           <div className="text-center mb-16 reveal">
             <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">Getting Started</span>
-            <h2 className="mt-3 text-3xl md:text-4xl font-bold text-gray-900">How It Works</h2>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">How It Works</h2>
             <p className="mt-4 text-gray-600 max-w-2xl mx-auto text-lg">Becoming a member is now fully online — no paper forms, no trips to the Secretariat.</p>
           </div>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
@@ -179,7 +179,7 @@ const Index = () => {
             ))}
           </div>
           <div className="text-center mt-12 reveal">
-            <Link to="/register"><Button size="lg" className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white transition-all hover:shadow-xl hover:-translate-y-0.5">Start Your Application</Button></Link>
+            <Link to="/register"><Button size="lg" className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white">Start Your Application</Button></Link>
           </div>
         </div>
       </section>
@@ -188,11 +188,11 @@ const Index = () => {
         <div className="container mx-auto px-4 max-w-3xl">
           <div className="text-center mb-14 reveal">
             <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">Questions</span>
-            <h2 className="mt-3 text-3xl md:text-4xl font-bold text-gray-900">Frequently Asked Questions</h2>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">Frequently Asked Questions</h2>
           </div>
           <div className="space-y-4">
             {faqs.map((f) => (
-              <details key={f.q} className="group border border-slate-200 rounded-lg bg-white shadow-sm transition-all hover:shadow-md reveal">
+              <details key={f.q} className="group border border-slate-200 rounded-lg bg-white shadow-sm transition-shadow duration-200 hover:shadow-md reveal">
                 <summary className="flex items-center justify-between cursor-pointer p-5 font-semibold text-gray-900 list-none">
                   {f.q}
                   <span className="ml-4 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-blue-600 text-blue-600">
@@ -218,9 +218,17 @@ const Index = () => {
       </footer>
 
       <style dangerouslySetInnerHTML={{ __html: `
-        .reveal { opacity: 0; transform: translateY(24px); transition: opacity 0.6s ease-out, transform 0.6s ease-out; }
-        .reveal-visible { opacity: 1; transform: translateY(0); }
-        @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; transition: none; } }
+        /* The old .reveal rule set a 600ms transition on every card, which silently overrode the cards' own
+           hover transition (so hovers felt sluggish). The entrance is now a one-shot animation with
+           'backwards' fill: it never leaves a transform behind, so hover effects work normally afterwards. */
+        .reveal { opacity: 0; }
+        .reveal-visible { opacity: 1; animation: reveal-in 500ms var(--ease-out) var(--reveal-delay, 0ms) backwards; }
+        .hero-in { animation: reveal-in 600ms var(--ease-out) calc(var(--i, 0) * 70ms) backwards; }
+        details[open] > :not(summary) { animation: faq-in 200ms var(--ease-out); }
+        @media (prefers-reduced-motion: reduce) {
+          .reveal-visible, .hero-in { animation: reveal-fade 300ms ease backwards; }
+          details[open] > :not(summary) { animation: none; }
+        }
       `}} />
     </div>
   );

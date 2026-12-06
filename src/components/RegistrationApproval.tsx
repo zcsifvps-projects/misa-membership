@@ -47,7 +47,19 @@ export const RegistrationApproval = () => {
   const [reactivateNotes, setReactivateNotes] = useState('');
   const [infoDialogOpen, setInfoDialogOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<{ id: string; fileName: string; name: string; mimeType?: string } | null>(null);
-  const docAuthToken = typeof window !== 'undefined' ? (localStorage.getItem('authToken') || '') : '';
+  // Per-document links that expire in 15 minutes. The session token must never travel in a URL.
+  const [docLinks, setDocLinks] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const ids = (selectedApplication?.documents || []).map((d) => d.id);
+    if (ids.length === 0) { setDocLinks({}); return; }
+    let cancelled = false;
+    const load = () => memberService.getDocumentLinks(ids)
+      .then((links) => { if (!cancelled) setDocLinks(links); })
+      .catch(() => { if (!cancelled) setDocLinks({}); });
+    load();
+    const timer = setInterval(load, 10 * 60 * 1000); // refreshed before the 15 minutes run out
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [selectedApplication]);
   const [infoNotes, setInfoNotes] = useState('');
 
   const loadApplications = useCallback(async () => {
@@ -501,7 +513,7 @@ export const RegistrationApproval = () => {
                     <Button size="sm" variant="ghost" title="View" onClick={() => setPreviewDoc({ id: doc.id, fileName: doc.fileName, name: doc.name, mimeType: doc.mimeType })}>
                       <Eye className="w-4 h-4" />
                     </Button>
-                    <a href={`/api/documents/file/${doc.id}?token=${docAuthToken}`} download title="Download" className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-gray-100 text-gray-600">
+                    <a href={`/api/documents/file/${doc.id}?ft=${docLinks[doc.id] || ''}`} download title="Download" className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-gray-100 text-gray-600">
                       <Download className="w-4 h-4" />
                     </a>
                   </div>
@@ -778,20 +790,20 @@ export const RegistrationApproval = () => {
           <div className="flex-1 overflow-auto bg-gray-50 rounded-md flex items-center justify-center min-h-[50vh]">
             {previewDoc && (
               (previewDoc.mimeType || '').startsWith('image/') ? (
-                <img src={`/api/documents/file/${previewDoc.id}?token=${docAuthToken}`} alt={previewDoc.name} className="max-w-full max-h-[75vh] object-contain" />
+                <img src={`/api/documents/file/${previewDoc.id}?ft=${docLinks[previewDoc.id] || ''}`} alt={previewDoc.name} className="max-w-full max-h-[75vh] object-contain" />
               ) : (previewDoc.mimeType === 'application/pdf' || previewDoc.fileName.toLowerCase().endsWith('.pdf')) ? (
-                <iframe src={`/api/documents/file/${previewDoc.id}?token=${docAuthToken}`} title={previewDoc.name} className="w-full h-[75vh]" />
+                <iframe src={`/api/documents/file/${previewDoc.id}?ft=${docLinks[previewDoc.id] || ''}`} title={previewDoc.name} className="w-full h-[75vh]" />
               ) : (
                 <div className="text-center text-gray-500 p-8">
                   <p>Preview not available for this file type.</p>
-                  <a href={`/api/documents/file/${previewDoc.id}?token=${docAuthToken}`} download className="text-blue-600 hover:underline mt-2 inline-block">Download instead</a>
+                  <a href={`/api/documents/file/${previewDoc.id}?ft=${docLinks[previewDoc.id] || ''}`} download className="text-blue-600 hover:underline mt-2 inline-block">Download instead</a>
                 </div>
               )
             )}
           </div>
           <DialogFooter>
             {previewDoc && (
-              <a href={`/api/documents/file/${previewDoc.id}?token=${docAuthToken}`} download className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm">
+              <a href={`/api/documents/file/${previewDoc.id}?ft=${docLinks[previewDoc.id] || ''}`} download className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm">
                 <Download className="w-4 h-4" /> Download
               </a>
             )}

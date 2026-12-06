@@ -188,6 +188,7 @@ model user {
   updatedAt                    DateTime  @updatedAt
   lastLogin                    DateTime?
   lastReminderAt               DateTime?
+  tokenValidAfter              DateTime?
   registrationStatus           String?
   registrationDate             DateTime?
   approvalDate                 DateTime?

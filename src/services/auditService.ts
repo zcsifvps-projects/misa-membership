@@ -120,7 +120,12 @@ class AuditService {
         log.severity,
       ]);
       
-      return [headers, ...rows].map(row => row.join(',')).join('\n');
+      const cell = (v: unknown) => {
+        let str = v === null || v === undefined ? '' : String(v);
+        if (/^[=+\-@\t\r]/.test(str)) str = "'" + str;
+        return /[",\n\r]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+      };
+      return [headers, ...rows].map(row => row.map(cell).join(',')).join('\n');
     }
   }
 

@@ -3,8 +3,8 @@
 //   cd server && npx ts-node src/setAdminPassword.ts par@misazambia.org.uk
 //
 // It asks for the new password (hidden as you type, twice), stores only the bcrypt hash, and clears any
-// pending reset links for that account. Sessions already open stay valid for up to 24 hours; to end them
-// immediately as well, change JWT_SECRET in server/.env and restart the server (everyone signs in again).
+// pending reset links for that account, and signs that admin out everywhere: their old sessions stop working
+// at once.
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import readline from 'readline';
@@ -61,7 +61,7 @@ async function main() {
   const hash = await bcrypt.hash(first, 12);
   await prisma.user.update({
     where: { id: user.id },
-    data: { password: hash, resetToken: null, resetTokenExpiry: null },
+    data: { password: hash, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date() },
   });
   console.log(`Password updated for ${email}.`);
 }

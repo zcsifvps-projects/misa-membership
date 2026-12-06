@@ -205,9 +205,12 @@ export const MemberManagement = () => {
   // Exports exactly what is currently filtered on screen. Contains personal data —
   // downloaded files should be handled according to MISA's data protection obligations.
   const exportFilteredCsv = () => {
+    // A cell starting with = + - @ (or a tab / carriage return) is run as a formula by Excel and Sheets.
+    // Names come from public sign-up forms, so such cells are prefixed with an apostrophe to stay plain text.
     const esc = (v: unknown) => {
-      const str = v === null || v === undefined ? '' : String(v);
-      return /[",\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+      let str = v === null || v === undefined ? '' : String(v);
+      if (/^[=+\-@\t\r]/.test(str)) str = "'" + str;
+      return /[",\n\r]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
     };
     const headers = ['Member ID', 'First Name', 'Last Name', 'Email', 'Phone', 'Category', 'Tier', 'Status', 'Province', 'District'];
     const rows = filteredMembers.map((m) => [

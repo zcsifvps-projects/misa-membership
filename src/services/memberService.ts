@@ -521,6 +521,10 @@ class MemberService {
     });
   }
 
+  async getDocumentLinks(ids: string[]): Promise<Record<string, string>> {
+    return fetchJson(`${API_BASE}/documents/links`, { method: 'POST', body: JSON.stringify({ ids }) });
+  }
+
   async getDraftReminderStatus(): Promise<{ eligible: number; emailConfigured: boolean; cooldownDays: number }> {
     return fetchJson(`${API_BASE}/admin/draft-reminders`, { method: 'GET' });
   }

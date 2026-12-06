@@ -36,8 +36,55 @@ const PRIMEPAY_API_KEY = process.env.PRIMEPAY_API_KEY || '';
 const PRIMEPAY_CALLBACK_USERNAME = process.env.PRIMEPAY_CALLBACK_USERNAME || '';
 const PRIMEPAY_CALLBACK_PASSWORD = process.env.PRIMEPAY_CALLBACK_PASSWORD || '';
 
-app.use(cors());
-app.use(express.json());
+// ─── Security baseline ───────────────────────────────────────────────────────────────────────────
+const IS_PROD = process.env.NODE_ENV === 'production';
+app.disable('x-powered-by');
+
+// CORS: only this site (and, in development, localhost) may call the API from a browser. Before, ANY website
+// could. Production: CORS_ORIGINS in server/.env, comma separated, e.g. https://misamembership.online
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS || APP_BASE_URL).split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean)
+);
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin) return cb(null, true); // same-origin requests, curl and PrimePay's server-to-server callbacks send no Origin
+    const o = origin.replace(/\/$/, '');
+    if (allowedOrigins.has(o)) return cb(null, true);
+    if (!IS_PROD && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)) return cb(null, true);
+    return cb(null, false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  maxAge: 600,
+}));
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store'); // API replies carry personal data
+  if (IS_PROD) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  next();
+});
+
+app.use(express.json({ limit: '1mb' }));
+
+// Internal details (table names, query fragments, file paths) stay in the server log. In production the
+// browser only gets a generic message; in development it still gets the real one so bugs are easy to find.
+const publicError = (err: unknown): string => {
+  console.error('[error]', err instanceof Error ? (err.stack || err.message).slice(0, 1500) : err);
+  return IS_PROD ? 'Something went wrong. Please try again.' : String(err);
+};
+
+// Who is acting, taken from the verified login token, never from the request body (the body can be forged).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const actorOf = (req: express.Request): { userId: string; userName: string; userEmail: string } => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const u = (req as any).user;
+  return { userId: u?.id || 'system', userName: u?.email || 'System', userEmail: u?.email || '' };
+};
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -55,31 +102,97 @@ const paymentLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Authentication middleware
-const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+// Password reset / set-password / forgot-password: slows guessing and stops email flooding.
+const authFlowLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: { error: 'Too many attempts. Please try again in a few minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 40,
+  message: { error: 'Too many uploads. Please wait a few minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// General brake on the whole API (abuse and scraping). Payment callbacks are exempt: they come from PrimePay.
+app.use('/api', rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  skip: (req) => req.path.endsWith('/callback'),
+  message: { error: 'Too many requests. Please slow down.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+}));
+
+// ─── Authentication ──────────────────────────────────────────────────────────────────────────────
+const JWT_ISSUER = 'misa-membership';
+const JWT_AUDIENCE = 'misa-members';
+const JWT_SIGN_OPTIONS: jwt.SignOptions = { expiresIn: '12h', issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithm: 'HS256' };
+const JWT_VERIFY_OPTIONS: jwt.VerifyOptions = { issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithms: ['HS256'] };
+
+// Reset / invite tokens are stored as a SHA-256 hash, so a leaked database or backup holds no working links.
+const hashToken = (raw: string): string => crypto.createHash('sha256').update(raw).digest('hex');
+
+// Spent on "unknown email" so it takes as long as "wrong password" (no timing difference to probe accounts).
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 12);
+
+// Optional: limit ADMIN accounts to known networks. ADMIN_ALLOWED_IPS="41.1.2.3,41.4.5.6" in server/.env.
+// Empty (the default) means no restriction. Applied to admin sign-in AND to every admin request.
+const adminAllowedIps = new Set((process.env.ADMIN_ALLOWED_IPS || '').split(',').map((s) => s.trim()).filter(Boolean));
+const adminNetworkAllowed = (req: express.Request): boolean => adminAllowedIps.size === 0 || adminAllowedIps.has(req.ip || '');
+
+type SessionUser = { id: string; email: string; role: string; membershipStatus: string };
+
+// Checks signature, issuer, audience and expiry, then that the account still exists and that the token was
+// issued after the last password reset. The role comes from the database on every request, so removing
+// someone's admin rights (or deleting them) takes effect at once instead of when their token expires.
+const verifySession = async (token: string): Promise<SessionUser | null> => {
+  try {
+    const payload = jwt.verify(token, JWT_SECRET, JWT_VERIFY_OPTIONS) as jwt.JwtPayload;
+    if (!payload?.id) return null;
+    const account = await prisma.user.findUnique({
+      where: { id: String(payload.id) },
+      select: { id: true, email: true, role: true, membershipStatus: true, tokenValidAfter: true },
+    });
+    if (!account) return null;
+    if (account.tokenValidAfter && (payload.iat || 0) * 1000 < account.tokenValidAfter.getTime()) return null;
+    return { id: account.id, email: account.email, role: account.role, membershipStatus: account.membershipStatus };
+  } catch {
+    return null;
+  }
+};
+
+const authenticateToken = async (req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
-
   if (!token) {
     res.status(401).json({ error: 'Access token required' });
     return;
   }
-
-  jwt.verify(token, JWT_SECRET, (err: jwt.VerifyErrors | null, user: jwt.JwtPayload | string | undefined) => {
-    if (err) {
-      res.status(403).json({ error: 'Invalid or expired token' });
-      return;
-    }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (req as any).user = user;
-    next();
-  });
+  const session = await verifySession(token);
+  if (!session) {
+    res.status(403).json({ error: 'Invalid or expired token' });
+    return;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (req as any).user = session;
+  next();
 };
 
 const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
   authenticateToken(req, res, () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if ((req as any).user?.role !== 'admin') {
       res.status(403).json({ error: 'Admin access required' });
+      return;
+    }
+    if (!adminNetworkAllowed(req)) {
+      res.status(403).json({ error: 'Admin access is not allowed from this network.' });
       return;
     }
     next();
@@ -103,7 +216,7 @@ const authEmailCoolingDown = (userId: string): boolean => {
 const sendSetPasswordInvite = async (user: { id: string; email: string; firstName: string; lastName: string }): Promise<void> => {
   const token = crypto.randomBytes(32).toString('hex');
   const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-  await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: expiry } });
+  await prisma.user.update({ where: { id: user.id }, data: { resetToken: hashToken(token), resetTokenExpiry: expiry } });
   const e = memberInviteEmail(`${user.firstName} ${user.lastName}`, `${APP_BASE_URL}/reset-password?token=${token}`);
   sendEmail(user.email, e.subject, e.html).catch(() => {});
 };
@@ -111,7 +224,7 @@ const sendSetPasswordInvite = async (user: { id: string; email: string; firstNam
 // Authentication routes
 // Forgot password — generates a reset token and emails a reset link.
 // Always returns success (does not reveal whether the email exists).
-app.post('/api/auth/forgot-password', async (req, res) => {
+app.post('/api/auth/forgot-password', authFlowLimiter, async (req, res) => {
   try {
     const { email } = req.body as { email?: string };
     if (!email) return res.status(400).json({ error: 'Email is required' });
@@ -119,7 +232,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     if (user && !authEmailCoolingDown(user.id)) {
       const token = crypto.randomBytes(32).toString('hex');
       const expiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-      await prisma.user.update({ where: { id: user.id }, data: { resetToken: token, resetTokenExpiry: expiry } });
+      await prisma.user.update({ where: { id: user.id }, data: { resetToken: hashToken(token), resetTokenExpiry: expiry } });
       const resetUrl = `${APP_BASE_URL}/reset-password?token=${token}`;
       const e = passwordResetEmail(`${user.firstName} ${user.lastName}`, resetUrl);
       sendEmail(user.email, e.subject, e.html).catch(() => {});
@@ -127,7 +240,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     // Always success — don't leak which emails exist.
     res.json({ success: true, message: 'If an account exists for that email, a reset link has been sent.' });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -139,7 +252,7 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
     const { token, password } = req.body as { token?: string; password?: string };
     if (!token || !password) return res.status(400).json({ error: 'Token and new password are required' });
     if (String(password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-    const user = await prisma.user.findFirst({ where: { resetToken: String(token) } });
+    const user = await prisma.user.findFirst({ where: { resetToken: hashToken(String(token)) } });
     if (!user) {
       return res.status(400).json({
         error: 'This link is no longer valid. If you received more than one email from us, use the link in the most recent one, or request a new link from the login page.',
@@ -148,18 +261,18 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
     if (!user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
       return res.status(400).json({ error: 'This link has expired. Please request a new one from the login page ("Forgot password?").' });
     }
-    const hashed = await bcrypt.hash(String(password), 10);
+    const hashed = await bcrypt.hash(String(password), 12);
     await prisma.user.update({
       where: { id: user.id },
-      data: { password: hashed, resetToken: null, resetTokenExpiry: null },
+      data: { password: hashed, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date() },
     });
     res.json({ success: true, message: 'Your password has been set. You can now log in.' });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 };
-app.post('/api/auth/reset-password', setOrResetPassword);
-app.post('/api/auth/set-password', setOrResetPassword);
+app.post('/api/auth/reset-password', authFlowLimiter, setOrResetPassword);
+app.post('/api/auth/set-password', authFlowLimiter, setOrResetPassword);
 
 // Public endpoint: limit sign-ups per IP so it cannot be used to flood the database or send mail.
 const registerLimiter = rateLimit({
@@ -252,7 +365,7 @@ app.post('/api/auth/register', registerLimiter, async (req, res) => {
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role, membershipStatus: user.membershipStatus },
       JWT_SECRET,
-      { expiresIn: '24h' }
+      JWT_SIGN_OPTIONS
     );
 
     // (The welcome email is sent when the application is submitted, not at sign-up.)
@@ -272,8 +385,9 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     }
 
     // Find user
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await prisma.user.findUnique({ where: { email: String(email).toLowerCase().trim() } });
     if (!user) {
+      await bcrypt.compare(String(password), DUMMY_PASSWORD_HASH);
       return res.status(401).json({ error: 'Invalid credentials' });
     }
     // Account added by an admin: no password yet. Email a set-password link automatically.
@@ -296,6 +410,10 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
+    if (user.role === 'admin' && !adminNetworkAllowed(req)) {
+      return res.status(403).json({ error: 'Admin sign-in is not allowed from this network.' });
+    }
+
     // Update last login
     const loginTime = new Date();
     await prisma.user.update({
@@ -312,7 +430,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
         membershipStatus: user.membershipStatus
       },
       JWT_SECRET,
-      { expiresIn: '24h' }
+      JWT_SIGN_OPTIONS
     );
 
     // Log login
@@ -946,7 +1064,7 @@ app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -979,7 +1097,7 @@ app.get('/api/members', requireAdmin, async (req, res) => {
     });
     res.json(await withValidity(members));
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -989,10 +1107,10 @@ const MEMBER_CREATE_FIELDS = [
   'employmentStatus', 'currentEmployer', 'employerAddress', 'areasOfSpecialization',
   'professionalQualifications', 'supervisorName', 'supervisorPosition', 'supervisorPhone',
   'supervisorEmail', 'emergencyContactName', 'emergencyContactPhone',
-  'preferredCommunication', 'avatar', 'membershipCategory', 'isAssociate', 'role',
+  'preferredCommunication', 'avatar', 'membershipCategory', 'isAssociate',
 ] as const;
 
-app.post('/api/members', authenticateToken, async (req, res) => {
+app.post('/api/members', requireAdmin, async (req, res) => {
   try {
     const body = req.body as Record<string, unknown>;
     if (!body.email || !body.firstName || !body.lastName) {
@@ -1023,9 +1141,9 @@ app.post('/api/members', authenticateToken, async (req, res) => {
     await logAction({
       action: 'member.create',
       category: 'member',
-      userId: req.body.adminId || 'system', // Use adminId from request if available, fallback to system
-      userName: req.body.adminName || 'System',
-      userEmail: req.body.adminEmail || 'system@example.com',
+      userId: actorOf(req).userId, // Use adminId from request if available, fallback to system
+      userName: actorOf(req).userName,
+      userEmail: actorOf(req).userEmail,
       userRole: 'admin',
       targetId: newMember.id,
       targetType: 'member',
@@ -1054,9 +1172,9 @@ app.post('/api/members', authenticateToken, async (req, res) => {
       await logAction({
         action: 'subscription.create',
         category: 'subscription',
-        userId: req.body.adminId || 'system',
-        userName: req.body.adminName || 'System',
-        userEmail: req.body.adminEmail || 'system@example.com',
+        userId: actorOf(req).userId,
+        userName: actorOf(req).userName,
+        userEmail: actorOf(req).userEmail,
         userRole: 'admin',
         targetId: newMember.id,
         targetType: 'member',
@@ -1099,7 +1217,7 @@ app.get('/api/members/:id', authenticateToken, async (req, res) => {
     const [withSub] = await withValidity([member]);
     res.json(withSub);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1156,7 +1274,7 @@ app.put('/api/members/:id', authenticateToken, async (req, res) => {
     res.json(updated);
   } catch (err) {
     console.error('PUT /api/members/:id failed:', err);
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1170,7 +1288,7 @@ app.delete('/api/members/:id', requireAdmin, async (req, res) => {
     if (err && typeof err === 'object' && (err as { code?: string }).code === 'P2003') {
       return res.status(409).json({ error: 'This member has payment or subscription history and cannot be deleted. Use Suspend instead.' });
     }
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1179,9 +1297,29 @@ const uploadsDir = path.resolve(__dirname, '../../uploads/documents');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 const documentStorage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadsDir),
-  filename: (_req, file, cb) => cb(null, `${Date.now()}_${file.originalname.replace(/\s/g, '_')}`),
+  filename: (_req, file, cb) => {
+    // Generated here, never taken from the upload: no path tricks, no odd characters, nothing guessable.
+    // The original name is kept only as display text in the database.
+    const ext = file.mimetype === 'application/pdf' ? '.pdf' : file.mimetype === 'image/png' ? '.png' : '.jpg';
+    cb(null, `${Date.now()}_${crypto.randomBytes(12).toString('hex')}${ext}`);
+  },
 });
 const ALLOWED_UPLOAD_MIME = ['application/pdf', 'image/png', 'image/jpeg'];
+
+const fileLooksLike = (filePath: string, mime: string): boolean => {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(8);
+    fs.readSync(fd, head, 0, 8, 0);
+    fs.closeSync(fd);
+    if (mime === 'application/pdf') return head.subarray(0, 5).toString('latin1') === '%PDF-';
+    if (mime === 'image/png') return head.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    if (mime === 'image/jpeg') return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+    return false;
+  } catch {
+    return false;
+  }
+};
 const documentUpload = multer({
   storage: documentStorage,
   limits: { fileSize: 10 * 1024 * 1024 },
@@ -1203,7 +1341,7 @@ app.get('/api/documents', authenticateToken, async (req, res) => {
     const docs = await prisma.document.findMany({ where, orderBy: { uploadedAt: 'desc' } });
     res.json(docs);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1223,20 +1361,26 @@ const handleDocumentUpload = (req: express.Request, res: express.Response, next:
     next();
   });
 };
-app.post('/api/documents/upload', authenticateToken, handleDocumentUpload, async (req, res) => {
+app.post('/api/documents/upload', authenticateToken, uploadLimiter, handleDocumentUpload, async (req, res) => {
+  const discard = () => { try { if (req.file) fs.unlinkSync(req.file.path); } catch { /* already gone */ } };
   try {
     if (!req.file) return res.status(400).json({ error: 'No file provided' });
+    if (!fileLooksLike(req.file.path, req.file.mimetype)) {
+      discard();
+      return res.status(400).json({ error: 'That file is not a valid PDF, PNG or JPEG.' });
+    }
     const { userId, applicationId, type = 'other', name } = req.body;
-    if (!userId) return res.status(400).json({ error: 'userId is required' });
+    if (!userId) { discard(); return res.status(400).json({ error: 'userId is required' }); }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const uploader = (req as any).user;
     if (uploader?.role !== 'admin') {
       if (String(userId) !== String(uploader?.id)) {
+        discard();
         return res.status(403).json({ error: 'You can only upload documents to your own account' });
       }
       if (applicationId) {
         const own = await prisma.registrationapplication.findFirst({ where: { id: String(applicationId), userId: String(uploader?.id) }, select: { id: true } });
-        if (!own) return res.status(403).json({ error: 'That application does not belong to you' });
+        if (!own) { discard(); return res.status(403).json({ error: 'That application does not belong to you' }); }
       }
     }
     const fileSize = req.file.size;
@@ -1247,8 +1391,8 @@ app.post('/api/documents/upload', authenticateToken, handleDocumentUpload, async
         id: uuidv4(),
         userId,
         ...(applicationId ? { applicationId } : {}),
-        type,
-        name: name || req.file.originalname,
+        type: String(type).slice(0, 50),
+        name: String(name || req.file.originalname).replace(/[\r\n\0]/g, ' ').slice(0, 200),
         fileName: req.file.filename,
         fileSize,
         fileSizeFormatted,
@@ -1259,44 +1403,71 @@ app.post('/api/documents/upload', authenticateToken, handleDocumentUpload, async
     });
     res.json(doc);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    discard();
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
-// Authenticated document file access — admin OR the document's owner only.
-// Accepts JWT via Authorization header OR ?token= query (needed for <img>/<iframe> which can't set headers).
+// Short-lived, single-document access links. A browser cannot attach an Authorization header to <img>, <iframe>
+// or download links, and putting the long-lived session token in the URL leaks it into server logs, browser
+// history and Referer headers. So the app asks for a link token that works for ONE document and expires in
+// 15 minutes. (The ?token= form that carried the full session token has been removed.)
+const DOC_LINK_AUDIENCE = 'misa-doc-link';
+app.post('/api/documents/links', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 50) : [];
+    if (ids.length === 0) return res.json({});
+    const docs = await prisma.document.findMany({ where: { id: { in: ids } }, select: { id: true, userId: true } });
+    const links: Record<string, string> = {};
+    for (const d of docs) {
+      if (requester.role === 'admin' || d.userId === requester.id) {
+        links[d.id] = jwt.sign({ purpose: 'doc', docId: d.id }, JWT_SECRET, {
+          expiresIn: '15m', issuer: JWT_ISSUER, audience: DOC_LINK_AUDIENCE, subject: requester.id, algorithm: 'HS256',
+        });
+      }
+    }
+    res.json(links);
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Authenticated document file access: admin OR the document's owner only.
 app.get('/api/documents/file/:id', async (req, res) => {
   try {
+    const linkToken = typeof req.query.ft === 'string' ? req.query.ft : '';
     const headerToken = (req.headers['authorization'] || '').split(' ')[1];
-    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-    const token = headerToken || queryToken;
-    if (!token) return res.status(401).json({ error: 'Access token required' });
-
-    let requester: any;
-    try {
-      requester = jwt.verify(token, JWT_SECRET);
-    } catch {
-      return res.status(403).json({ error: 'Invalid or expired token' });
+    let allowed = false;
+    if (linkToken) {
+      try {
+        const p = jwt.verify(linkToken, JWT_SECRET, { issuer: JWT_ISSUER, audience: DOC_LINK_AUDIENCE, algorithms: ['HS256'] }) as jwt.JwtPayload;
+        allowed = p.purpose === 'doc' && p.docId === req.params.id;
+      } catch {
+        return res.status(403).json({ error: 'This link has expired. Please reopen the document.' });
+      }
+    } else if (headerToken) {
+      const who = await verifySession(headerToken);
+      if (!who) return res.status(403).json({ error: 'Invalid or expired token' });
+      const owner = await prisma.document.findUnique({ where: { id: req.params.id }, select: { userId: true } });
+      allowed = !!owner && (who.role === 'admin' || owner.userId === who.id);
+    } else {
+      return res.status(401).json({ error: 'Access token required' });
     }
+    if (!allowed) return res.status(403).json({ error: 'Not authorized to access this document' });
 
     const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-
-    const isAdmin = requester?.role === 'admin';
-    const isOwner = doc.userId && requester?.id && doc.userId === requester.id;
-    if (!isAdmin && !isOwner) {
-      return res.status(403).json({ error: 'Not authorized to access this document' });
-    }
-
-    const filePath = path.join(uploadsDir, doc.fileName);
+    const filePath = path.join(uploadsDir, path.basename(doc.fileName));
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File not found on disk' });
 
-    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', ALLOWED_UPLOAD_MIME.includes(doc.mimeType || '') ? (doc.mimeType as string) : 'application/octet-stream');
     res.setHeader('Cache-Control', 'private, no-store');
-    // inline so images/PDFs render in the preview; download links still force download client-side
+    res.setHeader('Content-Disposition', 'inline');
     res.sendFile(filePath);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1304,12 +1475,17 @@ app.delete('/api/documents/:id', authenticateToken, async (req, res) => {
   try {
     const doc = await prisma.document.findUnique({ where: { id: req.params.id } });
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-    const filePath = path.join(uploadsDir, doc.fileName);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    if (requester?.role !== 'admin' && doc.userId !== requester?.id) {
+      return res.status(403).json({ error: 'You can only delete your own documents' });
+    }
+    const filePath = path.join(uploadsDir, path.basename(doc.fileName));
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
     await prisma.document.delete({ where: { id: req.params.id } });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1323,7 +1499,7 @@ app.post('/api/documents/:id/verify', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 app.post('/api/documents/:id/reject', requireAdmin, async (req, res) => {
@@ -1337,7 +1513,7 @@ app.post('/api/documents/:id/reject', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 app.get('/api/activity/me', authenticateToken, async (req, res) => {
@@ -1350,13 +1526,13 @@ app.get('/api/activity/me', authenticateToken, async (req, res) => {
     });
     res.json(logs);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 // Documents (KYC IDs, endorsement letters) are NOT served statically — they go through
 // the authenticated /api/documents/file/:id route (admin-or-owner). Only certificates
 // (the member's own, shareable) remain openly served.
-app.use('/uploads/certificates', express.static(path.resolve(__dirname, '../../uploads/certificates')));
+app.use('/uploads/certificates', express.static(path.resolve(__dirname, '../../uploads/certificates'), { index: false, dotfiles: 'deny' }));
 
 // Registration Applications API
 app.get('/api/applications', requireAdmin, async (req, res) => {
@@ -1370,7 +1546,7 @@ app.get('/api/applications', requireAdmin, async (req, res) => {
     });
     res.json(apps);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1383,7 +1559,7 @@ app.get('/api/applications/:id', requireAdmin, async (req, res) => {
     if (!appRecord) return res.status(404).json({ error: 'Application not found' });
     res.json(appRecord);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1398,7 +1574,7 @@ app.get('/api/applications/mine', authenticateToken, async (req, res) => {
     });
     res.json(app || null);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1567,7 +1743,7 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
 
     res.json(newApp);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1580,7 +1756,7 @@ app.put('/api/applications/:id', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1674,7 +1850,7 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
       category: 'member',
       userId: req.body.approvedBy || 'system',
       userName: 'Administrator',
-      userEmail: req.body.adminEmail || 'admin@misa.org',
+      userEmail: actorOf(req).userEmail,
       userRole: 'admin',
       targetId: memberRecord.id,
       targetType: 'member',
@@ -1686,7 +1862,7 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
 
     res.json({ application: appRecord, user: memberRecord });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1709,7 +1885,7 @@ app.post('/api/applications/:id/under-review', requireAdmin, async (req, res) =>
     }
     res.json(application);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1734,7 +1910,7 @@ app.get('/api/admin/draft-reminders', requireAdmin, async (_req, res) => {
     const eligible = await prisma.user.count({ where: draftReminderWhere() });
     res.json({ eligible, emailConfigured: isEmailConfigured(), cooldownDays: DRAFT_REMINDER_COOLDOWN_DAYS });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1788,7 +1964,7 @@ app.post('/api/admin/draft-reminders', requireAdmin, async (req, res) => {
     });
     res.json({ attempted: batch.length, sent, failed, remaining });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1811,7 +1987,7 @@ app.post('/api/applications/:id/request-info', requireAdmin, async (req, res) =>
     }
     res.json(application);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1831,9 +2007,9 @@ app.post('/api/applications/:id/reject', requireAdmin, async (req, res) => {
     await logAction({
       action: 'member.reject',
       category: 'member',
-      userId: req.body.adminId || 'system',
-      userName: req.body.adminName || 'System',
-      userEmail: req.body.adminEmail || 'system@example.com',
+      userId: actorOf(req).userId,
+      userName: actorOf(req).userName,
+      userEmail: actorOf(req).userEmail,
       userRole: 'admin',
       targetId: req.params.id,
       targetType: 'application',
@@ -1845,7 +2021,7 @@ app.post('/api/applications/:id/reject', requireAdmin, async (req, res) => {
 
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -1870,7 +2046,7 @@ app.post('/api/applications/:id/reactivate', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2020,7 +2196,7 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
       byCategory
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2154,7 +2330,7 @@ app.get('/api/analytics/recent-activity', requireAdmin, async (req, res) => {
 
     res.json(recentActivity);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2163,6 +2339,11 @@ app.get('/api/subscriptions/current', authenticateToken, async (req, res) => {
   try {
     const { userId } = req.query;
     if (!userId) return res.status(400).json({ error: 'User ID is required' });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const asker = (req as any).user;
+    if (asker?.role !== 'admin' && String(userId) !== String(asker?.id)) {
+      return res.status(403).json({ error: 'You can only view your own membership' });
+    }
 
     const { activeSubscription } = await syncMembershipAccessState(String(userId));
     let subscription = activeSubscription;
@@ -2175,7 +2356,7 @@ app.get('/api/subscriptions/current', authenticateToken, async (req, res) => {
 
     res.json(subscription);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2246,7 +2427,7 @@ app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) 
 
     res.json(subscription);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2340,7 +2521,7 @@ app.post('/api/subscriptions', requireAdmin, async (req, res) => {
 
     res.json(subscription);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2414,7 +2595,7 @@ app.post('/api/subscriptions/activate-from-payment', authenticateToken, async (r
 
     res.json(subscription);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2442,11 +2623,23 @@ app.get('/api/payments', authenticateToken, async (req, res) => {
     });
     res.json(payments);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
 // ─── PrimePay Mobile Money ───────────────────────────────────────────────────
+
+// PrimePay callbacks. Before: the credentials were compared with !==, and when the two environment variables
+// were empty a caller could simply send empty strings to pass, then mark their own payment "completed".
+// Now: no credentials configured = every callback refused; comparison is constant-time.
+const safeEqual = (supplied: unknown, expected: string): boolean => {
+  const a = Buffer.from(String(supplied ?? ''));
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+const callbackAuthorised = (data: { username?: unknown; password?: unknown }): boolean =>
+  !!PRIMEPAY_CALLBACK_USERNAME && !!PRIMEPAY_CALLBACK_PASSWORD &&
+  safeEqual(data?.username, PRIMEPAY_CALLBACK_USERNAME) && safeEqual(data?.password, PRIMEPAY_CALLBACK_PASSWORD);
 
 // Turn the mobile-money provider's raw failure text into something a member can act on.
 const describePaymentFailure = (raw?: string): string => {
@@ -2606,16 +2799,27 @@ app.get('/api/payments/mobile-money/status', authenticateToken, async (req, res)
 app.post('/api/payments/mobile-money/callback', async (req, res) => {
   try {
     const data = req.body as PrimePayCallbackPayload;
-    if (data.username !== PRIMEPAY_CALLBACK_USERNAME || data.password !== PRIMEPAY_CALLBACK_PASSWORD) {
+    if (!callbackAuthorised(data)) {
       return res.status(401).json({ error: 'Invalid callback credentials' });
     }
     const externalRef = data.order_id;
     if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
 
-    const internalStatus = mapCollectionStatus(data.final_status);
+    const claimedStatus = mapCollectionStatus(data.final_status);
+    // Never trust a callback body on its own: if it says "paid", ask PrimePay directly.
+    let internalStatus: string = claimedStatus;
+    if (claimedStatus === 'completed') {
+      try {
+        const check = await fetchCollectionStatus(externalRef, PRIMEPAY_API_KEY);
+        internalStatus = check && Number(check.final_status) === 300 ? 'completed' : 'pending';
+      } catch (verifyErr) {
+        console.error('Could not verify callback with PrimePay:', verifyErr);
+        return res.status(503).json({ error: 'Could not verify the payment yet' });
+      }
+    }
 
     const payment = await prisma.payment.findFirst({ where: { transactionId: externalRef } });
-    if (payment) {
+    if (payment && payment.status !== 'completed') {
       await prisma.payment.update({ where: { id: payment.id }, data: { status: internalStatus } });
 
       if (internalStatus === 'completed' && payment.tier && payment.billingPeriod && !payment.subscriptionId) {
@@ -2629,13 +2833,16 @@ app.post('/api/payments/mobile-money/callback', async (req, res) => {
 
     res.status(200).json({ received: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
 // ─── PrimePay Card Payments ─────────────────────────────────────────────────
 
 app.post('/api/payments/initiate-card', authenticateToken, paymentLimiter, async (req, res) => {
+  if (process.env.ENABLE_CARD_PAYMENTS !== 'true') {
+    return res.status(410).json({ error: 'Card payments are not enabled. Please pay with mobile money.' });
+  }
   try {
     const {
       userId, email, firstName, lastName, phone, address,
@@ -2732,16 +2939,26 @@ app.post('/api/payments/initiate-card', authenticateToken, paymentLimiter, async
 app.post('/api/payments/card/callback', async (req, res) => {
   try {
     const data = req.body as PrimePayCallbackPayload;
-    if (data.username !== PRIMEPAY_CALLBACK_USERNAME || data.password !== PRIMEPAY_CALLBACK_PASSWORD) {
+    if (!callbackAuthorised(data)) {
       return res.status(401).json({ error: 'Invalid callback credentials' });
     }
     const externalRef = data.order_id;
     if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
 
-    const internalStatus = data.final_status === 300 ? 'completed' : 'failed';
+    const claimedStatus = data.final_status === 300 ? 'completed' : 'failed';
+    let internalStatus: string = claimedStatus;
+    if (claimedStatus === 'completed') {
+      try {
+        const check = await fetchCollectionStatus(externalRef, PRIMEPAY_API_KEY);
+        internalStatus = check && Number(check.final_status) === 300 ? 'completed' : 'pending';
+      } catch (verifyErr) {
+        console.error('Could not verify card callback with PrimePay:', verifyErr);
+        return res.status(503).json({ error: 'Could not verify the payment yet' });
+      }
+    }
 
     const payment = await prisma.payment.findFirst({ where: { transactionId: externalRef } });
-    if (payment) {
+    if (payment && payment.status !== 'completed') {
       await prisma.payment.update({ where: { id: payment.id }, data: { status: internalStatus } });
 
       if (internalStatus === 'completed' && payment.tier && !payment.subscriptionId) {
@@ -2755,7 +2972,7 @@ app.post('/api/payments/card/callback', async (req, res) => {
 
     res.status(200).json({ received: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2811,6 +3028,11 @@ app.get('/api/certificates/current', authenticateToken, async (req, res) => {
   try {
     const { userId } = req.query;
     if (!userId) return res.status(400).json({ error: 'User ID is required' });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const asker = (req as any).user;
+    if (asker?.role !== 'admin' && String(userId) !== String(asker?.id)) {
+      return res.status(403).json({ error: 'You can only view your own certificate' });
+    }
 
     const { activeSubscription } = await syncMembershipAccessState(String(userId));
     if (!activeSubscription) return res.json(null);
@@ -2831,7 +3053,7 @@ app.get('/api/certificates/current', authenticateToken, async (req, res) => {
 
     res.json(certificate);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2848,7 +3070,7 @@ app.post('/api/certificates/issue', requireAdmin, async (req, res) => {
     const certificate = await upsertMembershipCertificate(String(userId), activeSubscription.endDate);
     res.json(certificate);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2891,7 +3113,7 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const admin = (req as any).user;
-    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
     const db = parseDbUrl();
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
     const filename = `misamdb_${ts}.sql`;
@@ -2900,7 +3122,7 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
     const started = Date.now();
 
     await new Promise<void>((resolve, reject) => {
-      const out = fs.createWriteStream(filepath);
+      const out = fs.createWriteStream(filepath, { mode: 0o600 });
       const child = execFile(
         'mysqldump',
         ['-h', db.host, '-P', db.port, '-u', db.user, '--no-tablespaces', '--single-transaction', db.database],
@@ -2977,7 +3199,7 @@ app.get('/api/backup/list', requireAdmin, async (_req, res) => {
       reminderDue: (reminderCfg ? reminderCfg.value === 'true' : true) && (daysSince === null || daysSince >= 7),
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -2990,7 +3212,7 @@ app.get('/api/backup/download-file/:id', requireAdmin, async (req, res) => {
     }
     res.download(b.storageLocation, path.basename(b.storageLocation));
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3005,7 +3227,7 @@ app.put('/api/backup/reminder', requireAdmin, async (req, res) => {
     });
     res.json({ success: true, enabled });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3017,7 +3239,7 @@ app.get('/api/backup/configs', requireAdmin, async (_req, res) => {
     });
     res.json(configs);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3063,7 +3285,7 @@ app.post('/api/backup/configs', requireAdmin, async (req, res) => {
     });
     res.json(config);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3104,7 +3326,7 @@ app.patch('/api/backup/configs/:id', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3118,7 +3340,7 @@ app.delete('/api/backup/configs/:id', requireAdmin, async (req, res) => {
     await prisma.backupconfig.delete({ where: { id: req.params.id } });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3132,7 +3354,7 @@ app.get('/api/backup/backups', requireAdmin, async (req, res) => {
     });
     res.json(backups);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3193,7 +3415,7 @@ app.post('/api/backup/backups', requireAdmin, async (req, res) => {
 
     res.json(backup);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3216,7 +3438,7 @@ app.post('/api/backup/backups/:id/cancel', requireAdmin, async (req, res) => {
     });
     res.json({ success: true, backup: updated });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3238,7 +3460,7 @@ app.get('/api/backup/backups/:id/download', requireAdmin, async (req, res) => {
       storageLocation: backup.storageLocation
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3249,7 +3471,7 @@ app.get('/api/backup/restore-points', requireAdmin, async (_req, res) => {
     });
     res.json(points);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3268,9 +3490,11 @@ app.post('/api/backup/restore/:restorePointId', requireAdmin, async (req, res) =
       return res.status(400).json({ error: 'Source backup is not restorable' });
     }
 
-    res.json({ success: true });
+    // Restoring overwrites the live database, so it is deliberately NOT done from the web app. This route used
+    // to answer "success" without restoring anything, which could give a false sense of safety.
+    return res.status(501).json({ error: 'Restore is done manually on the server (see deploy/SETUP_VPS.md, "Restore").' });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3282,7 +3506,7 @@ app.get('/api/backup/dr-plans', requireAdmin, async (_req, res) => {
     });
     res.json(plans);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3317,7 +3541,7 @@ app.patch('/api/backup/dr-plans/:id', requireAdmin, async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3337,7 +3561,7 @@ app.post('/api/backup/dr-plans/:id/test', requireAdmin, async (req, res) => {
     });
     res.json({ success: true, plan: updated });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3362,7 +3586,7 @@ app.get('/api/backup/health', requireAdmin, async (_req, res) => {
       totalStorageUsed: totalSize > 0 ? formatFileSize(totalSize) : '0 Bytes'
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3406,7 +3630,7 @@ app.get('/api/config/certificate', async (_req, res) => {
       signatory2Script: cfg['cert_signatory_2_script'] || 'Dyson Goma',
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3447,7 +3671,7 @@ app.put('/api/config/certificate', requireAdmin, async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3511,9 +3735,13 @@ app.delete('/api/membership-config/:tier', requireAdmin, async (req: any, res) =
   }
 });
 
-app.get('/api/announcements', async (req, res) => {
+app.get('/api/announcements', authenticateToken, async (req, res) => {
   try {
-    const { target, userId } = req.query;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    const target = requester?.role === 'admin' ? req.query.target : undefined;
+    // Members only ever see announcements addressed to them; admins may look up any member's view.
+    const userId = requester?.role === 'admin' ? req.query.userId : requester?.id;
     
     let filter: Prisma.announcementWhereInput = {};
     
@@ -3555,7 +3783,7 @@ app.get('/api/announcements', async (req, res) => {
     });
     res.json(announcements);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3624,7 +3852,7 @@ app.post('/api/announcements', requireAdmin, async (req, res) => {
 
     res.json(newAnnouncement);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3635,7 +3863,7 @@ app.delete('/api/announcements/:id', requireAdmin, async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3672,7 +3900,7 @@ app.get(['/api/audit', '/api/audit-logs'], requireAdmin, async (req, res) => {
     
     res.json(logs);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3684,7 +3912,7 @@ app.post('/api/audit', requireAdmin, async (req, res) => {
       ipAddress, userAgent, metadata, severity 
     } = req.body;
     
-    if (!action || !category || !userId || !description) {
+    if (!action || !category || !description) {
       return res.status(400).json({ error: 'Missing required audit log fields' });
     }
     
@@ -3693,10 +3921,10 @@ app.post('/api/audit', requireAdmin, async (req, res) => {
         id: uuidv4(),
         action,
         category,
-        userId,
-        userName,
-        userEmail,
-        userRole,
+        userId: actorOf(req).userId,
+        userName: actorOf(req).userName,
+        userEmail: actorOf(req).userEmail,
+        userRole: 'admin',
         targetId,
         targetType,
         targetName,
@@ -3711,7 +3939,7 @@ app.post('/api/audit', requireAdmin, async (req, res) => {
     
     res.json(log);
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3761,7 +3989,7 @@ app.get('/api/audit/summary', requireAdmin, async (req, res) => {
       period: { start: startDate, end: endDate }
     });
   } catch (err) {
-    res.status(500).json({ error: String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3818,6 +4046,20 @@ const runRenewalReminders = async () => {
     console.error('[renewal-reminders] failed:', err);
   }
 };
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
+// Last resort: never send stack traces or internals to the browser.
+app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  const e = err as { type?: string };
+  if (e?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Malformed request body' });
+  if (e?.type === 'entity.too.large') return res.status(413).json({ error: 'Request body too large' });
+  console.error('[unhandled]', err);
+  return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
 
 app.listen(PORT, () => {
   console.log(`Backend server running on port ${PORT}`);

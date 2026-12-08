@@ -9,7 +9,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/var/www/misa-membership}"
 BACKUP_ROOT="${BACKUP_ROOT:-/var/backups/misa}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
-ENV_FILE="$APP_DIR/server/.env"
+ENV_FILE="$APP_DIR/backend/.env"
 STAMP=$(date +%Y%m%d_%H%M%S)
 
 mkdir -p "$BACKUP_ROOT"; chmod 700 "$BACKUP_ROOT"

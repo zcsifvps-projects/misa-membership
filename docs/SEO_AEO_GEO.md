@@ -1,5 +1,7 @@
 # SEO, answer-engine and AI-search readiness, plus web compliance (Step 14)
 
+> **Paths:** the project is split into `frontend/` and `backend/`. File names below are relative to `frontend/` (for example `src/content/membership.json` is `frontend/src/content/membership.json`) except `deploy/`, which is at the project root. Run the checks from the project root with `npm run check:seo` and `npm run sync:seo`.
+
 **Verified here:** `npm run check:seo` (no server needed) passes: 7 pages, 8 sitemap URLs, 9 FAQs. It checks titles,
 descriptions, canonicals, one H1, JSON-LD validity, image alt text, internal links, sitemap targets, robots rules,
 noindex on private screens, price/contact parity with the single content source, security.txt, social image size and the

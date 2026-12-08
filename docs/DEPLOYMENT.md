@@ -1,0 +1,61 @@
+# Deployment: first-time setup on a VPS (Ubuntu + pm2 + nginx + MySQL 8)
+
+Use a SEPARATE database and database user for this app. Do not reuse another project's MySQL root.
+Use letters and digits only in the database password (special characters break `DATABASE_URL`).
+
+## 1. Prerequisites
+    node -v        # 18 or 20
+    sudo apt install -y nginx mysql-server certbot python3-certbot-nginx git rsync
+    sudo npm i -g pm2
+
+## 2. Database
+    sudo mysql -e "CREATE DATABASE misadb CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE USER 'misa'@'localhost' IDENTIFIED BY 'USE_A_LONG_ALPHANUMERIC_PASSWORD';
+    GRANT ALL ON misadb.* TO 'misa'@'localhost'; FLUSH PRIVILEGES;"
+
+## 3. Code and environment
+    sudo mkdir -p /var/www && sudo chown $USER /var/www && cd /var/www
+    git clone <YOUR PRIVATE REPO URL> misa-membership && cd misa-membership
+    cp backend/.env.example backend/.env && nano backend/.env     # every variable is explained inside
+    chmod 600 backend/.env
+
+Minimum for production: `DATABASE_URL`, `PORT=3002`, a NEW `JWT_SECRET` (`openssl rand -hex 32`),
+`APP_BASE_URL=https://misamembership.online`, `NODE_ENV=production`, `CORS_ORIGINS`, `ADMIN_SEED_PASSWORD`,
+the four `SMTP_*` values plus `SMTP_FROM` (Brevo), and the three `PRIMEPAY_*` values.
+Never reuse a secret that was ever shown in a chat, a screenshot or a committed file.
+
+## 4. First build and start
+    cd frontend && npm install --legacy-peer-deps && npm run build && cd ..
+    cd backend && npm install --legacy-peer-deps && npx prisma generate && npx prisma db push
+    npm run seed:admins && npm run seed:cert && npm run build && cd ..
+    pm2 start deploy/ecosystem.config.js && pm2 save && pm2 startup    # run the command it prints
+    curl http://127.0.0.1:3002/api/health                              # {"status":"ok"}
+
+## 5. nginx + HTTPS
+Point the domain's A record at this server first. The site is served from `frontend/dist` and `/api` is
+proxied to port 3002. Follow the install steps at the top of `deploy/nginx.misamembership.online.conf`
+(copy, enable, `nginx -t`, reload, then certbot).
+
+## 6. Backups (do this on day one)
+    chmod +x deploy/*.sh
+    bash deploy/backup.sh                               # test it once by hand
+    ( crontab -l 2>/dev/null; echo "0 2 * * * APP_DIR=/var/www/misa-membership OFFSITE_RSYNC_TARGET= bash /var/www/misa-membership/deploy/backup.sh >> /var/log/misa-backup.log 2>&1" ) | crontab -
+
+A backup that lives only on this server is not enough: this is how the previous server's data was lost.
+Set `OFFSITE_RSYNC_TARGET` to another machine (or download the files regularly), and every month restore one
+into a scratch database to prove it works.
+
+## 7. Before real members use it
+- Change both admin passwords: `cd backend && npm run set-admin-password -- <admin email>`.
+- Set `PRIMEPAY_API_KEY` and the callback username/password, then run one real test payment.
+- Send yourself a password-reset email to confirm Brevo delivers.
+- Run `cd backend && npm run test:security` against the LOCAL server (never production) and keep the output.
+- Optional: `ADMIN_ALLOWED_IPS` if admins have fixed IP addresses.
+
+## 8. Updating later
+    bash deploy/deploy.sh
+
+## Restore
+    gunzip -c /var/backups/misa/db_YYYYMMDD_HHMMSS.sql.gz | mysql -u misa -p misadb
+    tar -xzf /var/backups/misa/uploads_YYYYMMDD_HHMMSS.tar.gz -C /var/www/misa-membership
+    pm2 restart misa-server

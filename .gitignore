@@ -1,16 +1,29 @@
+# dependencies and build output
 node_modules/
 dist/
 build/
+coverage/
+
+# secrets: only .env.example files may be committed
 .env
 .env.*
 !.env.example
+
+# runtime data: member documents, certificates, in-app backups, database dumps
 uploads/
+backups/
 *.sql
 *.sql.gz
+!backend/prisma/migrations/**/*.sql
 *.tar.gz
 *.zip
+
+# logs, tool folders, editor and OS files
 *.log
-.DS_Store
 .claude/
 .page-backups/
 *.bak*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

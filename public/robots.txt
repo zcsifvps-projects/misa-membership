@@ -1,14 +1,28 @@
-User-agent: Googlebot
-Allow: /
-
-User-agent: Bingbot
-Allow: /
-
-User-agent: Twitterbot
-Allow: /
-
-User-agent: facebookexternalhit
-Allow: /
-
+# MISA Zambia Membership Platform
+# Public pages may be crawled. The API and uploaded files never may. Private screens (login, reset, dashboard)
+# are NOT blocked here on purpose: a page blocked in robots.txt cannot be read, so crawlers would never see its
+# "noindex" instruction. They are kept out of search results by noindex (X-Robots-Tag header and meta tag) instead.
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /uploads/
+
+# AI crawlers: chosen deliberately, not blanket allow or block.
+# Allowed: crawlers that index pages so they can be found and cited in AI search and assistant answers.
+User-agent: OAI-SearchBot
+User-agent: Claude-SearchBot
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+Disallow: /uploads/
+
+# Not allowed: crawlers that collect pages to train AI models. MISA Zambia can change this at any time.
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: Bytespider
+Disallow: /
+
+Sitemap: https://misamembership.online/sitemap.xml

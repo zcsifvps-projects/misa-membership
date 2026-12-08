@@ -1,0 +1,97 @@
+{
+  "memberTypes": [
+    {
+      "title": "Individual Members",
+      "body": "All journalists and media practitioners, as well as those with an interest in media issues, can become members. Journalism and media studies students can join as student members with an endorsement from their institution.",
+      "note": "Politicians and members of the police, military and secret services are not eligible for individual membership."
+    },
+    {
+      "title": "Institutional Members",
+      "body": "Media houses such as radio stations, newspapers and online publishers can become institutional members.",
+      "note": "State-owned media houses are not eligible; their employees may instead join as individual members."
+    },
+    {
+      "title": "Associate Members",
+      "body": "Media training institutions, journalists’ associations and organisations that share MISA Zambia’s values can become associate members.",
+      "note": "Associate members pay half the price of the membership category they apply for."
+    }
+  ],
+  "fees": [
+    {
+      "tier": "Gold",
+      "price": "K500",
+      "detail": "More than 10 years’ experience with MISA Zambia"
+    },
+    {
+      "tier": "Silver",
+      "price": "K300",
+      "detail": "5–9 years’ experience with MISA Zambia"
+    },
+    {
+      "tier": "Bronze",
+      "price": "K200",
+      "detail": "Under 5 years’ experience with MISA Zambia"
+    },
+    {
+      "tier": "Student",
+      "price": "K100",
+      "detail": "For journalism/media studies students (institution-endorsed)"
+    },
+    {
+      "tier": "Institutional",
+      "price": "K2,000",
+      "detail": "For eligible media houses"
+    },
+    {
+      "tier": "Associate",
+      "price": "50%",
+      "detail": "Half the fee of the category applied for"
+    }
+  ],
+  "faqs": [
+    {
+      "q": "Who can become a MISA Zambia member?",
+      "a": "Journalists, media practitioners and those interested in media issues can join as individual members. Students can join with an institution endorsement. Media houses can join as institutional members, and aligned organisations as associate members. Politicians, police, military and secret service members are not eligible for individual membership, and state-owned media houses are not eligible for institutional membership."
+    },
+    {
+      "q": "How do I become a member or renew my membership?",
+      "a": "Everything is done online through this platform. Register for an account, complete your membership application, upload your documents, and — once approved — pay your fee online. Renewals work the same way: you’ll be reminded before your membership expires and can renew in a few clicks."
+    },
+    {
+      "q": "How do I pay my membership fee?",
+      "a": "After your application is approved, you pay securely online through the platform using mobile money (Airtel, MTN or Zamtel). You’ll receive a receipt by email and your membership activates immediately."
+    },
+    {
+      "q": "Will I get my money back if my application is rejected?",
+      "a": "Yes. If your application is not accepted, your fee is refunded in full. If you have any membership questions, contact the MISA Zambia Secretariat at info@misazambia.org.uk."
+    },
+    {
+      "q": "How much does MISA Zambia membership cost?",
+      "a": "Annual membership fees are Gold K500, Silver K300, Bronze K200, Student K100 and Institutional K2,000. Individual fees depend on your years of experience with MISA Zambia: Gold is for more than 10 years, Silver for 5 to 9 years and Bronze for under 5 years. Associate members pay half the fee of the category they apply for."
+    },
+    {
+      "q": "What documents do I need to apply?",
+      "a": "Individuals upload their NRC or passport, a passport photo, a CV and a recommendation letter. Students upload their NRC or passport, a passport photo, proof of enrolment or a student ID, and an endorsement letter from their institution. Organisations upload their certificate of incorporation or registration and proof of media operation. Files can be PDF, JPG or PNG, up to 10 MB each."
+    },
+    {
+      "q": "Who is not eligible for MISA Zambia membership?",
+      "a": "Politicians and members of the police, military and secret services cannot join as individual members. State-owned media houses cannot join as institutional members, but their employees may apply as individual members."
+    },
+    {
+      "q": "Is my personal information safe on this platform?",
+      "a": "We ask only for the details needed to assess your application, send everything over an encrypted HTTPS connection, store passwords in hashed form, and let only you and authorised MISA staff open your documents. The Privacy Policy explains what we collect, why, who processes it for us and how to exercise your rights.",
+      "link": {
+        "href": "/privacy/",
+        "label": "Read the Privacy Policy"
+      }
+    },
+    {
+      "q": "How do I contact MISA Zambia about my membership?",
+      "a": "Email info@misazambia.org.uk or call the MISA Zambia office on +260 211 294285/6. The office is at Plot 3814, Martin Mwamba Road, Olympia Park, Lusaka.",
+      "link": {
+        "href": "/contact/",
+        "label": "See all contact details"
+      }
+    }
+  ]
+}

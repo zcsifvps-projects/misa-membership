@@ -13,7 +13,7 @@ const shell = (heading: string, bodyHtml: string, cta?: { label: string; url: st
       <div style="font-size:14px;color:#374151;line-height:1.6;">${bodyHtml}</div>
       ${cta ? `<div style="margin:28px 0 8px;"><a href="${esc(cta.url)}" style="display:inline-block;background:#1e3a8a;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:14px;font-weight:bold;">${cta.label}</a></div>` : ''}
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:28px 0 16px;">
-      <p style="margin:0;font-size:12px;color:#9ca3af;">Media Institute of Southern Africa (MISA) Zambia Chapter. This is an automated message — please do not reply directly.</p>
+      <p style="margin:0;font-size:12px;color:#9ca3af;">Media Institute of Southern Africa (MISA) Zambia Chapter. This is an automated message — please do not reply directly. You are receiving it because you have an account on the MISA Zambia Membership Platform. <a href="${process.env.APP_BASE_URL || 'https://misamembership.online'}/privacy/" style="color:#9ca3af;">Privacy Policy</a></p>
     </div>
   </div>
 </div>`;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePageMeta } from '@/hooks/usePageMeta';
 import { memberService } from '@/services/memberService';
 import { ZAMBIA_PROVINCES, districtsFor } from '@/constants/zambia';
 import { Button } from '@/components/ui/button';
@@ -144,6 +145,11 @@ const STEPS = [
 ];
 
 const RegistrationWizard = () => {
+  usePageMeta({
+    title: 'Apply for MISA Zambia membership | Register online',
+    description: 'Create your account, enter your details and upload your documents to apply for MISA Zambia membership. Individuals, students and organisations can apply online.',
+    path: '/register',
+  });
   const { user, register, refreshUser, isLoading: authLoading } = useAuth();
   const navigate = useNavigate();
 
@@ -664,6 +670,7 @@ const RegistrationWizard = () => {
               <Button onClick={handleCreateAccount} disabled={creating} className="w-full h-11 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white">
                 {creating ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Creating account...</> : 'Continue'}
               </Button>
+              <p className="text-center text-xs text-gray-500">By continuing you agree to the <a href="/terms/" target="_blank" rel="noopener" className="underline">Terms of Use</a> and confirm you have read the <a href="/privacy/" target="_blank" rel="noopener" className="underline">Privacy Policy</a>.</p>
               <p className="text-center text-sm text-gray-600">
                 Already have an account? <Link to="/login" className="font-medium text-blue-600 hover:text-blue-700">Sign in</Link>
               </p>
@@ -897,7 +904,7 @@ const RegistrationWizard = () => {
                 <div className="flex items-start gap-3">
                   <input type="checkbox" id="wz-consent-data" className="mt-1" checked={consentData} onChange={(e) => setConsentData(e.target.checked)} />
                   <label htmlFor="wz-consent-data" className="cursor-pointer text-sm text-gray-700">
-                    <span className="font-semibold">I consent to MISA Zambia processing my personal data</span> for membership administration in line with applicable data protection laws.<Req />
+                    <span className="font-semibold">I consent to MISA Zambia processing my personal data</span> for membership administration, as described in the <a href="/privacy/" target="_blank" rel="noopener" className="text-blue-600 underline">Privacy Policy</a>. I understand that our hosting and email providers may process it on servers outside Zambia.<Req />
                   </label>
                 </div>
                 <div className="flex items-start gap-3">

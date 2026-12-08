@@ -8,8 +8,10 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Loader2, Lock, Mail, Eye, EyeOff } from 'lucide-react';
 import { memberService } from '@/services/memberService';
+import { usePageMeta } from '@/hooks/usePageMeta';
 
 const Login = () => {
+  usePageMeta({ title: 'Sign in | MISA Zambia Membership Platform', path: '/login', noindex: true });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');

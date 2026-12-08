@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { usePageMeta } from '@/hooks/usePageMeta';
+import membership from '@/content/membership.json';
+import organisation from '@/content/organisation.json';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Scale, Shield, CreditCard, Plus, Minus } from 'lucide-react';
@@ -13,6 +16,8 @@ import { Kanban } from '@/components/animate-ui/icons/kanban';
 import { BadgeCheck } from '@/components/animate-ui/icons/badge-check';
 
 const Index = () => {
+  usePageMeta({ title: organisation.homeTitle, description: organisation.homeDescription, path: '/' });
+
   useEffect(() => {
     const els = document.querySelectorAll('.reveal');
     const io = new IntersectionObserver(
@@ -39,20 +44,9 @@ const Index = () => {
     { icon: ChartLine, title: 'Reference & Recognition', description: 'Receive reference letters and professional endorsements as a recognized MISA Zambia member.' },
   ];
 
-  const memberTypes = [
-    { title: 'Individual Members', body: 'All journalists and media practitioners, as well as those with an interest in media issues, can become members. Journalism and media studies students can join as student members with an endorsement from their institution.', note: 'Politicians and members of the police, military and secret services are not eligible for individual membership.' },
-    { title: 'Institutional Members', body: 'Media houses such as radio stations, newspapers and online publishers can become institutional members.', note: 'State-owned media houses are not eligible; their employees may instead join as individual members.' },
-    { title: 'Associate Members', body: 'Media training institutions, journalists\u2019 associations and organisations that share MISA Zambia\u2019s values can become associate members.', note: 'Associate members pay half the price of the membership category they apply for.' },
-  ];
+  const memberTypes: { title: string; body: string; note: string }[] = membership.memberTypes;
 
-  const fees = [
-    { tier: 'Gold', price: 'K500', detail: 'More than 10 years\u2019 experience with MISA Zambia' },
-    { tier: 'Silver', price: 'K300', detail: '5\u20139 years\u2019 experience with MISA Zambia' },
-    { tier: 'Bronze', price: 'K200', detail: 'Under 5 years\u2019 experience with MISA Zambia' },
-    { tier: 'Student', price: 'K100', detail: 'For journalism/media studies students (institution-endorsed)' },
-    { tier: 'Institutional', price: 'K2,000', detail: 'For eligible media houses' },
-    { tier: 'Associate', price: '50%', detail: 'Half the fee of the category applied for' },
-  ];
+  const fees: { tier: string; price: string; detail: string }[] = membership.fees;
 
   const steps = [
     { icon: User, title: 'Register', description: 'Create your account online in minutes \u2014 no paper forms.' },
@@ -62,20 +56,16 @@ const Index = () => {
     { icon: BadgeCheck, title: 'Get Certified', description: 'Receive your official digital membership certificate and Member ID instantly.' },
   ];
 
-  const faqs = [
-    { q: 'Who can become a MISA Zambia member?', a: 'Journalists, media practitioners and those interested in media issues can join as individual members. Students can join with an institution endorsement. Media houses can join as institutional members, and aligned organisations as associate members. Politicians, police, military and secret service members are not eligible for individual membership, and state-owned media houses are not eligible for institutional membership.' },
-    { q: 'How do I become a member or renew my membership?', a: 'Everything is done online through this platform. Register for an account, complete your membership application, upload your documents, and \u2014 once approved \u2014 pay your fee online. Renewals work the same way: you\u2019ll be reminded before your membership expires and can renew in a few clicks.' },
-    { q: 'How do I pay my membership fee?', a: 'After your application is approved, you pay securely online through the platform using mobile money (Airtel, MTN or Zamtel). You\u2019ll receive a receipt by email and your membership activates immediately.' },
-    { q: 'Will I get my money back if my application is rejected?', a: 'Yes. If your application is not accepted, your fee is refunded in full. If you have any membership questions, contact the MISA Zambia Secretariat at info@misazambia.org.uk.' },
-  ];
+  const faqs: { q: string; a: string; link?: { href: string; label: string } }[] = membership.faqs;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50">
-      <nav className="border-b bg-white/80 backdrop-blur-sm sticky top-0 z-50">
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[60] focus:rounded focus:bg-white focus:px-4 focus:py-2 focus:text-blue-700 focus:shadow">Skip to main content</a>
+      <nav aria-label="Main" className="border-b bg-white/80 backdrop-blur-sm sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-wrap justify-between items-center gap-3 h-24">
             <div className="flex items-center gap-4">
-              <img src="/misa-logo.png" alt="MISA Zambia Logo" className="w-20 h-20 object-contain" />
+              <img src="/misa-logo.png" alt="MISA Zambia Logo" width={80} height={80} decoding="async" className="w-20 h-20 object-contain" />
             </div>
             <div className="flex items-center gap-4">
               <Link to="/login"><Button variant="ghost" className="text-gray-700 hover:text-gray-900 transition-colors">Sign In</Button></Link>
@@ -85,6 +75,7 @@ const Index = () => {
         </div>
       </nav>
 
+      <main id="main">
       <section className="py-12 sm:py-20 px-4">
         <div className="max-w-7xl mx-auto text-center">
           <h1 className="text-3xl sm:text-5xl md:text-6xl font-bold text-gray-900 mb-6 leading-tight tracking-tight hero-in" style={{ '--i': 0 } as React.CSSProperties}>
@@ -184,6 +175,23 @@ const Index = () => {
         </div>
       </section>
 
+      <section id="about" className="py-14 md:py-16">
+        <div className="container mx-auto px-4 max-w-3xl">
+          <div className="text-center mb-8 reveal">
+            <span className="text-sm font-semibold uppercase tracking-widest text-blue-600">About</span>
+            <h2 className="mt-3 text-3xl md:text-4xl font-bold tracking-tight text-gray-900">About MISA Zambia</h2>
+          </div>
+          <div className="space-y-4 text-gray-600 leading-relaxed reveal">
+            <p>MISA Zambia is the Zambian chapter of the Media Institute of Southern Africa (MISA), a regional organisation founded in 1992 that works for freedom of expression, access to information and a free, independent and pluralistic media.</p>
+            <p>The Zambia chapter defends and promotes media freedom, freedom of expression and access to information in Zambia. This platform is where journalists, students, media houses and partner organisations apply for membership, pay fees and receive their digital membership certificate.</p>
+            <p>
+              <a href={organisation.officialSite} rel="noopener" className="font-medium text-blue-600 hover:underline">Visit the MISA Zambia website</a>{' \u00b7 '}
+              <a href="/contact/" className="font-medium text-blue-600 hover:underline">Contact the Secretariat</a>
+            </p>
+          </div>
+        </div>
+      </section>
+
       <section id="faq" className="py-14 md:py-16 bg-white">
         <div className="container mx-auto px-4 max-w-3xl">
           <div className="text-center mb-14 reveal">
@@ -200,19 +208,33 @@ const Index = () => {
                     <Minus className="h-4 w-4 hidden group-open:block" />
                   </span>
                 </summary>
-                <div className="px-5 pb-5 text-gray-600 leading-relaxed">{f.a}</div>
+                <div className="px-5 pb-5 text-gray-600 leading-relaxed">{f.a}{f.link && (<>{' '}<a href={f.link.href} className="font-medium text-blue-600 underline-offset-2 hover:underline">{f.link.label}</a></>)}</div>
               </details>
             ))}
           </div>
         </div>
       </section>
 
+      </main>
+
       <footer className="bg-gray-900 text-gray-400 py-12 px-4">
         <div className="max-w-7xl mx-auto text-center">
           <div className="flex items-center justify-center gap-4 mb-6">
-            <img src="/misa-logo.png" alt="MISA Zambia Logo" className="w-20 h-20 object-contain" />
+            <img src="/misa-logo.png" alt="MISA Zambia Logo" width={80} height={80} loading="lazy" className="w-20 h-20 object-contain" />
             <span className="text-3xl font-bold text-white">MISA Zambia</span>
           </div>
+          <nav aria-label="Footer" className="mb-6 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm">
+            <a href="/privacy/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Privacy Policy</a>
+            <a href="/terms/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Terms of Use</a>
+            <a href="/cookies/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Cookies and local storage</a>
+            <a href="/refunds/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Payments and refunds</a>
+            <a href="/accessibility/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Accessibility</a>
+            <a href="/contact/" className="text-gray-300 underline-offset-4 hover:text-white hover:underline">Contact</a>
+          </nav>
+          <address className="mb-6 text-sm not-italic">
+            {organisation.legalName}, {organisation.address.street}, {organisation.address.locality} &middot; P.O. Box {organisation.address.postOfficeBox}<br />
+            Tel {organisation.phoneDisplay} &middot; <a href={`mailto:${organisation.email}`} className="text-gray-300 underline-offset-4 hover:text-white hover:underline">{organisation.email}</a>
+          </address>
           <p className="text-sm">&copy; 2026 MISA Zambia. All rights reserved.<br /><br /> Developed By <a href="https://www.zcsfi-foundation.org" className="text-blue-400 hover:text-blue-300">Zambian Cyber Security Initiative Foundation</a></p>
         </div>
       </footer>

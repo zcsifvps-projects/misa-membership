@@ -1,0 +1,33 @@
+{
+  "name": "MISA Zambia",
+  "legalName": "Media Institute of Southern Africa, Zambia Chapter",
+  "siteName": "MISA Zambia Membership Platform",
+  "siteUrl": "https://misamembership.online",
+  "officialSite": "https://zambia.misa.org/",
+  "parent": {
+    "name": "Media Institute of Southern Africa (MISA)",
+    "url": "https://misa.org/"
+  },
+  "email": "info@misazambia.org.uk",
+  "phoneDisplay": "+260 211 294285/6",
+  "phoneSchema": "+260 211 294285",
+  "address": {
+    "street": "Plot 3814, Martin Mwamba Road",
+    "locality": "Olympia Park, Lusaka",
+    "country": "ZM",
+    "postOfficeBox": "32295"
+  },
+  "sameAs": [
+    "https://www.facebook.com/misazambiamain/",
+    "https://twitter.com/misazambia1",
+    "https://www.youtube.com/channel/UCxKSw9WVNzeJcqjnZnjONgA",
+    "https://zambia.misa.org/",
+    "https://misa.org/"
+  ],
+  "twitterHandle": "@misazambia1",
+  "lastReviewed": "2026-12-06",
+  "lastReviewedHuman": "6 December 2026",
+  "homeTitle": "Join MISA Zambia | Online Membership Platform",
+  "homeDescription": "Join MISA Zambia online: register, upload documents, pay by mobile money and get your digital membership certificate. For journalists, students, media houses.",
+  "sourceNote": "Contact details are taken from MISA Zambia's own contact page (zambia.misa.org/contact-us), checked 6 December 2026."
+}

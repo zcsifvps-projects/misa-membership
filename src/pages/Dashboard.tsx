@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePageMeta } from '@/hooks/usePageMeta';
 import { Announcement, Document, MemberStats, MembershipStatus, MembershipTier, Payment, Subscription } from '@/types';
 import { Navigate } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
@@ -44,6 +45,7 @@ const getTierBadge = (tier: MembershipTier) => {
 };
 
 const Dashboard = () => {
+  usePageMeta({ title: 'Dashboard | MISA Zambia Membership Platform', path: '/dashboard', noindex: true });
   const { user, logout, hasRole, hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);

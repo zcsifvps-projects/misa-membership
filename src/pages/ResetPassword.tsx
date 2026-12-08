@@ -6,8 +6,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Eye, EyeOff } from 'lucide-react';
 import { memberService } from '@/services/memberService';
+import { usePageMeta } from '@/hooks/usePageMeta';
 
 const ResetPassword = () => {
+  usePageMeta({ title: 'Set or reset your password | MISA Zambia', path: '/reset-password', noindex: true });
   const [params] = useSearchParams();
   const token = params.get('token') || '';
   const navigate = useNavigate();

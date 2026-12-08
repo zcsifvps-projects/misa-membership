@@ -1,0 +1,14 @@
+# MISA Zambia Membership Platform
+
+> The online membership platform of Media Institute of Southern Africa, Zambia Chapter (MISA Zambia). People and organisations apply for MISA Zambia membership, pay by mobile money (Airtel, MTN, Zamtel) and receive a digital membership certificate. MISA Zambia defends and promotes media freedom, freedom of expression and access to information in Zambia.
+
+## Key pages
+- [Join MISA Zambia](https://misamembership.online/): membership categories, annual fees, how it works, frequently asked questions
+- [Apply online](https://misamembership.online/register): the application form
+- [Payments and refunds](https://misamembership.online/refunds/): how fees are paid, receipts, renewals, refunds
+- [Privacy Policy](https://misamembership.online/privacy/): what personal information is collected and why
+- [Terms of Use](https://misamembership.online/terms/): eligibility and membership rules
+- [Contact](https://misamembership.online/contact/): address, telephone, email
+
+## Official source
+- [MISA Zambia website](https://zambia.misa.org/)

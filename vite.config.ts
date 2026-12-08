@@ -15,6 +15,17 @@ export default defineConfig(() => ({
     }
   },
   plugins: [dyadComponentTagger(), react()],
+  build: {
+    rollupOptions: {
+      output: {
+        // Shared libraries get their own files so the home page does not download the dashboard's code.
+        manualChunks: {
+          react: ['react', 'react-dom', 'react-router-dom'],
+          charts: ['recharts'],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

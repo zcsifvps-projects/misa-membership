@@ -10,7 +10,9 @@
     "build": "node ./node_modules/vite/bin/vite.js build",
     "build:dev": "node ./node_modules/vite/bin/vite.js build --mode development",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:seo": "node scripts/seo-check.mjs",
+    "sync:seo": "node scripts/sync-seo.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",

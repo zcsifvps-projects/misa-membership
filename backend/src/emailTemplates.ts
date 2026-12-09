@@ -155,12 +155,3 @@ export const accountDeletedEmail = (name: string) => ({
   ),
 });
 
-export const verifyEmailEmail = (name: string, verifyUrl: string) => ({
-  subject: 'Confirm your email address for MISA Zambia',
-  html: shell(
-    `Hello ${esc(name)}, please confirm your email`,
-    `<p>Thank you for creating an account on the MISA Zambia Membership Platform. Please confirm that this email address is yours so we can process your application.</p>
-     <p>The link works for 3 days. If you did not create an account, you can ignore this message.</p>`,
-    { label: 'Confirm my email', url: verifyUrl }
-  ),
-});

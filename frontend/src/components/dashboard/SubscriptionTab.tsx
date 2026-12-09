@@ -426,36 +426,47 @@ export const SubscriptionTab = ({
           </CardContent>
         </Card>
 
-        {/* Billing Info */}
+        {/* Billing Info: where you stand now. (Payment History below lists every attempt.) */}
         <Card>
           <CardHeader><CardTitle className="text-base sm:text-lg">Billing Information</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            <div>
-              <Label className="text-xs text-gray-500">Recent Payment</Label>
-              <p className="text-sm font-medium text-gray-900">
-                {userPayments.length > 0
-                  ? `ZMW ${userPayments[0].amount} on ${new Date(userPayments[0].createdAt).toLocaleDateString()}`
-                  : 'No payments yet'}
-              </p>
-            </div>
-            {/* Auto-renewal — disabled for now. Mobile money requires the member to approve
-                each payment on their phone, so silent auto-renewal isn't possible. Restore this
-                block when card-on-file recurring billing (PrimePay cards) is enabled. */}
-            {/*
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <Label className="text-xs text-gray-500">Auto-renewal</Label>
-                <p className="text-sm font-medium">{currentSubscription?.autoRenew ? 'Enabled' : 'Disabled'}</p>
-              </div>
-              <Button size="sm" variant="outline" disabled={!currentSubscription} className="text-xs">
-                {currentSubscription?.autoRenew ? 'Disable' : 'Enable'}
-              </Button>
-            </div>
-            <Separator />
-            */}
-            <h4 className="text-sm font-medium text-gray-900">Payment History</h4>
-            <div className="space-y-2 max-h-40 overflow-y-auto">
-              {userPayments.length > 0 ? userPayments.map((payment) => (
+            {(() => {
+              const paid = userPayments.filter((p) => p.status === 'completed').sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime())[0];
+              const active = currentSubscription && currentSubscription.status === 'active' && new Date(currentSubscription.endDate) >= new Date();
+              return (
+                <>
+                  <div>
+                    <Label className="text-xs text-gray-500">Membership</Label>
+                    <p className="text-sm font-medium capitalize text-gray-900">{currentSubscription?.tier || user.membershipTier || 'None'}{active ? '' : ' (not active)'}</p>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-gray-500">{active ? 'Renews / expires' : 'Expired on'}</Label>
+                    <p className="text-sm font-medium text-gray-900">{currentSubscription ? new Date(currentSubscription.endDate).toLocaleDateString() : 'No subscription yet'}</p>
+                  </div>
+                  <div>
+                    <Label className="text-xs text-gray-500">Last successful payment</Label>
+                    <p className="text-sm font-medium text-gray-900">
+                      {paid ? `ZMW ${paid.amount} on ${new Date(paid.createdAt).toLocaleDateString()}` : 'No completed payment yet'}
+                    </p>
+                    {paid && <p className="text-xs text-gray-500">{paid.paymentMethod === 'MobileMoney' ? 'Mobile Money' : paid.paymentMethod}{paid.transactionId ? ` · Ref ${paid.transactionId}` : ''}</p>}
+                  </div>
+                </>
+              );
+            })()}
+            {/* Auto-renewal: disabled for now. Mobile money requires the member to approve each payment on their phone,
+                so silent auto-renewal is not possible. Restore it when card-on-file recurring billing is enabled. */}
+          </CardContent>
+        </Card>
+
+        {/* Payment History: every attempt, including pending and failed ones */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base sm:text-lg">Payment History</CardTitle>
+            <p className="text-xs text-gray-500">Every payment attempt, newest first, including pending and failed ones.</p>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {userPayments.length > 0 ? [...userPayments].sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()).map((payment) => (
                 <div key={payment.id} className="flex flex-wrap justify-between items-start gap-1 text-sm border-b pb-2">
                   <div className="min-w-0">
                     <p className="font-medium text-xs truncate max-w-[180px]">{payment.description}</p>
@@ -476,7 +487,7 @@ export const SubscriptionTab = ({
                     <span className="font-bold text-xs">ZMW {payment.amount}</span>
                   </div>
                 </div>
-              )) : <p className="text-xs text-gray-500">No history</p>}
+              )) : <p className="text-xs text-gray-500">No payments yet. When you pay, every attempt will be listed here.</p>}
             </div>
           </CardContent>
         </Card>

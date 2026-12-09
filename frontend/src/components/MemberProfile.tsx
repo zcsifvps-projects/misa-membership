@@ -34,8 +34,11 @@ import {
   Shield,
   CreditCard,
   History,
+  Eye,
 } from 'lucide-react';
 import { memberService } from '@/services/memberService';
+import { DocumentPreviewDialog } from '@/components/DocumentPreviewDialog';
+import { formatPhoneInput, isValidPhone, normalizePhone } from '@/utils/inputFormat';
 import { User as UserType, Document, DocumentType, DocumentStatus, MembershipCategory, MembershipTier } from '@/types';
 
 interface MemberProfileProps {
@@ -53,6 +56,7 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [documentType, setDocumentType] = useState<DocumentType>('other');
   const [isUploading, setIsUploading] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<{ id: string; title: string; fileName: string } | null>(null);
   const [activityLogs, setActivityLogs] = useState<Array<{ id: string; action: string; description: string; timestamp: string; severity: string }>>([]);
 
   // Form state
@@ -131,12 +135,39 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
     loadProfile();
   }, [loadProfile]);
 
+  const downloadDocument = async (doc: Document) => {
+    try {
+      const res = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/documents/file/${doc.id}`, { headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` } });
+      if (!res.ok) throw new Error();
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = doc.fileName || doc.name; a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast({ title: 'Could not download', description: 'Please try again.', variant: 'destructive' });
+    }
+  };
+
+  const sendPasswordLink = async () => {
+    if (!user) return;
+    try {
+      await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/auth/forgot-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: user.email }) });
+      toast({ title: 'Check your email', description: `If e-mail is set up, a link to choose a new password was sent to ${user.email}.` });
+    } catch {
+      toast({ title: 'Could not send the link', description: 'Please try again.', variant: 'destructive' });
+    }
+  };
+
   const handleSave = async () => {
     if (!user) return;
     
+    if (formData.phone.trim() && !isValidPhone(formData.phone)) {
+      toast({ title: 'Check the phone number', description: 'Use a number like 097 123 4567 or +260 97 123 4567.', variant: 'destructive' });
+      return;
+    }
     setIsSaving(true);
     try {
-      await memberService.updateMemberProfile(user.id, formData);
+      await memberService.updateMemberProfile(user.id, { ...formData, phone: normalizePhone(formData.phone) });
       toast({
         title: 'Profile Updated',
         description: 'Your profile has been updated successfully',
@@ -256,6 +287,37 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
     );
   }
 
+
+  // Everything captured in the registration form that is not already editable above, shown only when filled in.
+  const u = user as unknown as Record<string, unknown>;
+  const joinParts = (...parts: unknown[]) => parts.map((x) => (x == null ? '' : String(x).trim())).filter(Boolean).join(' · ');
+  const registrationDetails = ([
+    ['Gender', u.gender],
+    ['NRC number', u.nrcNumber],
+    ['Employment status', u.employmentStatus],
+    ['Employer / institution', u.currentEmployer],
+    ['Employer address', u.employerAddress],
+    ['Duty station', u.dutyStation],
+    ['Professional qualifications', u.professionalQualifications],
+    ['Areas of specialisation', u.areasOfSpecialization],
+    ['Supervisor', joinParts(u.supervisorName, u.supervisorPosition)],
+    ['Supervisor contact', joinParts(u.supervisorPhone, u.supervisorEmail)],
+    ['Emergency contact', joinParts(u.emergencyContactName, u.emergencyContactPhone)],
+    ['Organisation type', u.organizationType],
+    ['Ownership', u.ownership],
+    ['Location', u.location],
+    ['Postal address', u.postalAddress],
+    ['Landline', u.landline],
+    ['Website', u.website],
+    ['Registration number', u.registrationNumber],
+    ['Contact person', joinParts(u.contactPerson, u.contactPersonPosition)],
+    ['Secondary contact', joinParts(u.secondaryContactName, u.secondaryContactPhone, u.secondaryContactEmail)],
+    ['Area of coverage', u.areaOfCoverage],
+    ['Number of staff', u.numberOfStaff],
+  ] as Array<[string, unknown]>)
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+    .map(([label, v]) => [label, String(v)] as [string, string]);
+
   return (
     <div className="space-y-6 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -288,11 +350,11 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
       </div>
 
       <Tabs defaultValue="personal">
-        <TabsList className="flex-wrap h-auto gap-1">
-          <TabsTrigger value="personal">Personal Information</TabsTrigger>
-          <TabsTrigger value="membership">Membership Details</TabsTrigger>
-          <TabsTrigger value="documents">Documents</TabsTrigger>
-          <TabsTrigger value="activity">Activity History</TabsTrigger>
+        <TabsList className="grid h-auto w-full grid-cols-4 gap-1 sm:inline-flex sm:w-auto">
+          <TabsTrigger value="personal" className="px-1 text-xs sm:px-3 sm:text-sm"><span className="sm:hidden">Personal</span><span className="hidden sm:inline">Personal Information</span></TabsTrigger>
+          <TabsTrigger value="membership" className="px-1 text-xs sm:px-3 sm:text-sm"><span className="sm:hidden">Plan</span><span className="hidden sm:inline">Membership Details</span></TabsTrigger>
+          <TabsTrigger value="documents" className="px-1 text-xs sm:px-3 sm:text-sm">Documents</TabsTrigger>
+          <TabsTrigger value="activity" className="px-1 text-xs sm:px-3 sm:text-sm"><span className="sm:hidden">Activity</span><span className="hidden sm:inline">Activity History</span></TabsTrigger>
         </TabsList>
 
         <TabsContent value="personal" className="mt-6">
@@ -342,7 +404,8 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
                     {isEditing ? (
                       <Input
                         value={formData.phone}
-                        onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                        onChange={(e) => setFormData({ ...formData, phone: formatPhoneInput(e.target.value) })}
+                        placeholder="097 123 4567 or +260 97 123 4567"
                       />
                     ) : (
                       <p className="text-gray-900 font-medium">{user.phone || 'Not provided'}</p>
@@ -493,6 +556,25 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
               </div>
             </CardContent>
           </Card>
+
+          {registrationDetails.length > 0 && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>Registration details</CardTitle>
+                <p className="text-sm text-gray-600">What you gave us when you applied. To correct any of this, contact MISA Zambia.</p>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {registrationDetails.map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <Label className="text-gray-600">{label}</Label>
+                      <p className="break-words font-medium text-gray-900">{value}</p>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         <TabsContent value="membership" className="mt-6">
@@ -585,14 +667,11 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
                 <Separator />
                 {isOwnProfile && (
                   <div className="space-y-2">
-                    <Button variant="outline" className="w-full">
+                    <Button variant="outline" className="w-full" onClick={sendPasswordLink}>
                       <Shield className="w-4 h-4 mr-2" />
                       Change Password
                     </Button>
-                    <Button variant="outline" className="w-full">
-                      <Mail className="w-4 h-4 mr-2" />
-                      Update Email
-                    </Button>
+                    <p className="text-xs text-gray-500">We will e-mail you a link to choose a new password. To change your e-mail address, contact MISA Zambia.</p>
                   </div>
                 )}
               </CardContent>
@@ -690,11 +769,12 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
                       </div>
                       <div className="flex items-center gap-2">
                         {getDocumentStatusBadge(doc.status)}
-                        <a href={doc.url} target="_blank" rel="noreferrer" download={doc.fileName}>
-                          <Button size="sm" variant="ghost" title="Download document">
-                            <Download className="w-4 h-4" />
-                          </Button>
-                        </a>
+                        <Button size="sm" variant="ghost" title="Preview document" onClick={() => setPreviewDoc({ id: doc.id, title: doc.name, fileName: doc.fileName || doc.name })}>
+                          <Eye className="w-4 h-4" />
+                        </Button>
+                        <Button size="sm" variant="ghost" title="Download document" onClick={() => downloadDocument(doc)}>
+                          <Download className="w-4 h-4" />
+                        </Button>
                         {isOwnProfile && (
                           <Button
                             size="sm"
@@ -718,6 +798,7 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
           <Card>
             <CardHeader>
               <CardTitle>Activity History</CardTitle>
+              <p className="text-sm text-gray-600">A record of sign-ins and changes made to {isOwnProfile ? 'your' : 'this'} account, kept for security. {isOwnProfile ? 'If you see something you do not recognise, change your password.' : ''}</p>
             </CardHeader>
             <CardContent>
               {activityLogs.length === 0 ? (
@@ -748,6 +829,14 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
           </Card>
         </TabsContent>
       </Tabs>
+
+      <DocumentPreviewDialog
+        open={!!previewDoc}
+        onOpenChange={(o) => { if (!o) setPreviewDoc(null); }}
+        title={previewDoc?.title || 'Document'}
+        docId={previewDoc?.id}
+        fileName={previewDoc?.fileName}
+      />
     </div>
   );
 };

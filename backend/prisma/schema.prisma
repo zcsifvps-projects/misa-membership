@@ -190,7 +190,7 @@ model user {
   lastReminderAt               DateTime?
   tokenValidAfter              DateTime?
   totpSecret                   String?   @db.Text
-  emailVerifiedAt              DateTime?
+  emailVerifiedAt              DateTime?   // unused: e-mail confirmation at sign-up was removed; kept so db push does not drop a column
   totpEnabled                  Boolean   @default(false)
   totpRecoveryCodes            String?   @db.Text
   registrationStatus           String?

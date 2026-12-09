@@ -1,6 +1,6 @@
 // Rotate an admin's password without touching the database by hand.
 //
-//   cd server && npx ts-node src/setAdminPassword.ts par@misazambia.org.uk
+//   cd backend && npm run set-admin-password -- par@misazambia.org.uk
 //
 // It asks for the new password (hidden as you type, twice), stores only the bcrypt hash, and clears any
 // pending reset links for that account, and signs that admin out everywhere: their old sessions stop working

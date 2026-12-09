@@ -142,3 +142,18 @@ section[id] { scroll-margin-top: 6rem; }
 @keyframes reveal-in { from { opacity: 0; transform: translateY(16px); } }
 @keyframes reveal-fade { from { opacity: 0; } }
 @keyframes faq-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Dashboard menu: narrow icon rail on desktop when collapsed */
+@media (min-width: 1024px) {
+  .sb-collapsed .sb-label,
+  .sb-collapsed .sb-chevron,
+  .sb-collapsed .sb-child,
+  .sb-collapsed .sb-brand-text { display: none; }
+  .sb-collapsed .sb-head { padding: 0.75rem 0.5rem; }
+  .sb-collapsed .sb-logo { width: 2.5rem; height: 2.5rem; }
+  .sb-collapsed nav { padding: 0.5rem; }
+  .sb-collapsed nav button,
+  .sb-collapsed .sb-foot button { justify-content: center; padding-left: 0; padding-right: 0; }
+  .sb-collapsed nav button > svg:first-child,
+  .sb-collapsed .sb-foot button > svg:first-child { margin-right: 0; }
+}

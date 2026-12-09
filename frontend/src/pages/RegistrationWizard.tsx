@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePageMeta } from '@/hooks/usePageMeta';
-import { EmailVerificationBanner } from '@/components/EmailVerificationBanner';
 import { memberService } from '@/services/memberService';
 import { ZAMBIA_PROVINCES, districtsFor } from '@/constants/zambia';
 import { Button } from '@/components/ui/button';
@@ -19,6 +18,8 @@ import {
   Eye, EyeOff, Loader2, Trash2, Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatPhoneInput, formatNrcInput, isValidPhone, isValidNrc, normalizePhone } from '@/utils/inputFormat';
+import { DocumentPreviewDialog } from '@/components/DocumentPreviewDialog';
 
 // ───────────────────────────────────────────────────────────────────────────────
 // Registration wizard (replaces the old single-page Register form)
@@ -174,6 +175,8 @@ const RegistrationWizard = () => {
   // Step 3 (documents + submit)
   const [files, setFiles] = useState<Record<string, File>>({});
   const [onFile, setOnFile] = useState<Record<string, boolean>>({}); // slots already stored on the server
+  const [onFileIds, setOnFileIds] = useState<Record<string, string>>({}); // slot -> stored document id (for preview)
+  const [preview, setPreview] = useState<{ title: string; file?: File; docId?: string; fileName?: string } | null>(null);
   const [consentData, setConsentData] = useState(false);
   const [consentComm, setConsentComm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -266,12 +269,15 @@ const RegistrationWizard = () => {
             headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}` },
           });
           if (res.ok) {
-            const docs: { name?: string }[] = await res.json();
+            const docs: { id?: string; name?: string }[] = await res.json();
             const have: Record<string, boolean> = {};
+            const ids: Record<string, string> = {};
             DOC_SLOTS[category].forEach((slot) => {
-              if (docs.some((d) => (d.name || '').startsWith(`${slot.label} —`))) have[slot.key] = true;
+              const found = docs.find((d) => (d.name || '').startsWith(`${slot.label} —`));
+              if (found) { have[slot.key] = true; if (found.id) ids[slot.key] = found.id; }
             });
             setOnFile(have);
+            setOnFileIds(ids);
           }
         } catch { /* ignore */ }
       }
@@ -309,6 +315,7 @@ const RegistrationWizard = () => {
 
   const validateStep2 = (): string | null => {
     if (!kyc.phone.trim()) return 'Please enter your phone number.';
+    if (!isValidPhone(kyc.phone)) return 'Please enter a valid phone number, for example 097 123 4567 or +260 97 123 4567.';
     if (!kyc.province || !kyc.district) return 'Please select your province and district.';
     if (isOrg) {
       if (!kyc.organization.trim()) return 'Please enter the organisation name.';
@@ -318,10 +325,12 @@ const RegistrationWizard = () => {
       if (!kyc.postalAddress.trim()) return 'Please enter the postal address.';
       if (!kyc.contactPerson.trim() || !kyc.contactPersonPosition.trim()) return 'Please enter the contact person and their position.';
       if (kyc.secondaryContactEmail && !EMAIL_RE.test(kyc.secondaryContactEmail)) return 'The secondary contact email is not valid.';
+      if (kyc.secondaryContactPhone.trim() && !isValidPhone(kyc.secondaryContactPhone)) return 'The secondary contact phone number is not valid.';
       return null;
     }
     if (!kyc.gender) return 'Please select your gender.';
     if (!kyc.nrcNumber.trim()) return 'Please enter your NRC number.';
+    if (!isValidNrc(kyc.nrcNumber)) return 'Your NRC number should look like 123456/78/1.';
     if (!kyc.dateOfBirth) return 'Please enter your date of birth.';
     const dob = new Date(kyc.dateOfBirth);
     if (Number.isNaN(dob.getTime()) || dob > new Date() || dob.getFullYear() < 1900) return 'Please enter a valid date of birth.';
@@ -331,6 +340,8 @@ const RegistrationWizard = () => {
     if (!kyc.supervisorName.trim() || !kyc.supervisorPosition.trim() || !kyc.supervisorPhone.trim()) {
       return isStudent ? 'Please enter your academic supervisor\'s name, position and phone.' : 'Please enter your supervisor\'s name, position and phone.';
     }
+    if (!isValidPhone(kyc.supervisorPhone)) return 'Please enter a valid supervisor phone number, for example 097 123 4567.';
+    if (kyc.emergencyContactPhone.trim() && !isValidPhone(kyc.emergencyContactPhone)) return 'The emergency contact phone number is not valid.';
     if (!EMAIL_RE.test(kyc.supervisorEmail.trim())) return 'Please enter a valid supervisor email.';
     return null;
   };
@@ -398,7 +409,7 @@ const RegistrationWizard = () => {
       firstName: user.firstName,
       lastName: user.lastName,
       email: user.email,
-      phone: kyc.phone.trim(),
+      phone: normalizePhone(kyc.phone),
       membershipCategory: user.membershipCategory || 'individual',
       membershipTier: user.membershipTier,
       applicationType: 'new',
@@ -429,7 +440,7 @@ const RegistrationWizard = () => {
         mediaPlatformType: kyc.mediaPlatformType,
         numberOfStaff: kyc.numberOfStaff ? parseInt(kyc.numberOfStaff, 10) : undefined,
         secondaryContactName: kyc.secondaryContactName,
-        secondaryContactPhone: kyc.secondaryContactPhone,
+        secondaryContactPhone: normalizePhone(kyc.secondaryContactPhone),
         secondaryContactEmail: kyc.secondaryContactEmail,
       };
     }
@@ -447,10 +458,10 @@ const RegistrationWizard = () => {
       professionalQualifications: kyc.professionalQualifications,
       supervisorName: kyc.supervisorName.trim(),
       supervisorPosition: kyc.supervisorPosition.trim(),
-      supervisorPhone: kyc.supervisorPhone.trim(),
+      supervisorPhone: normalizePhone(kyc.supervisorPhone),
       supervisorEmail: kyc.supervisorEmail.trim(),
       emergencyContactName: kyc.emergencyContactName,
-      emergencyContactPhone: kyc.emergencyContactPhone,
+      emergencyContactPhone: normalizePhone(kyc.emergencyContactPhone),
       ...(isStudent ? { expectedGraduation: iso(kyc.expectedGraduation) } : {}),
     };
   }, [user, kyc, isOrg, isStudent, consentData, consentComm]);
@@ -586,7 +597,7 @@ const RegistrationWizard = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 py-8 px-4">
-      <div className="mx-auto w-full max-w-3xl">
+      <div className={`mx-auto w-full ${step === 2 ? 'max-w-6xl' : 'max-w-3xl'}`}>
         <div className="text-center mb-6">
           <Link to="/"><img src="/misa-logo.png" alt="MISA Zambia" className="mx-auto h-16 w-auto object-contain" /></Link>
           <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-gray-900">Become a MISA Zambia member</h1>
@@ -594,8 +605,6 @@ const RegistrationWizard = () => {
         </div>
 
         {stepper}
-
-        <EmailVerificationBanner />
 
         {user && status === 'requires_info' && (
           <Alert className="mb-4 border-amber-300 bg-amber-50">
@@ -695,12 +704,12 @@ const RegistrationWizard = () => {
                 </Alert>
 
                 {!isOrg ? (
-                  <>
+                  <div className="grid gap-5 lg:grid-cols-2 lg:items-start">
                     <Card>
                       <CardHeader><CardTitle>Personal details</CardTitle></CardHeader>
                       <CardContent className="grid gap-4 md:grid-cols-2">
                         <Field label="Phone number" required>
-                          <Input type="tel" placeholder="e.g. 0977 123 456" value={kyc.phone} onChange={setText('phone')} />
+                          <Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} />
                         </Field>
                         <Field label="Gender" required>
                           <Select value={kyc.gender} onValueChange={setPick('gender')}>
@@ -713,7 +722,7 @@ const RegistrationWizard = () => {
                           </Select>
                         </Field>
                         <Field label="NRC number" required>
-                          <Input placeholder="e.g. 123456/78/1" value={kyc.nrcNumber} onChange={setText('nrcNumber')} />
+                          <Input inputMode="numeric" placeholder="e.g. 123456/78/1" value={kyc.nrcNumber} onChange={(e) => { const deleting = e.target.value.length < kyc.nrcNumber.length; setKyc((p) => ({ ...p, nrcNumber: formatNrcInput(e.target.value, deleting) })); }} />
                         </Field>
                         <Field label="Date of birth" required>
                           <Input type="date" value={kyc.dateOfBirth} onChange={setText('dateOfBirth')} />
@@ -739,6 +748,7 @@ const RegistrationWizard = () => {
                       </CardContent>
                     </Card>
 
+                    <div className="space-y-5">
                     <Card>
                       <CardHeader><CardTitle>{isStudent ? 'Your institution' : 'Employment details'}</CardTitle></CardHeader>
                       <CardContent className="grid gap-4 md:grid-cols-2">
@@ -774,15 +784,16 @@ const RegistrationWizard = () => {
                       <CardContent className="grid gap-4 md:grid-cols-2">
                         <Field label="Full name" required><Input value={kyc.supervisorName} onChange={setText('supervisorName')} /></Field>
                         <Field label="Position" required><Input value={kyc.supervisorPosition} onChange={setText('supervisorPosition')} /></Field>
-                        <Field label="Phone" required><Input type="tel" value={kyc.supervisorPhone} onChange={setText('supervisorPhone')} /></Field>
+                        <Field label="Phone" required><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.supervisorPhone} onChange={(e) => setKyc((p) => ({ ...p, supervisorPhone: formatPhoneInput(e.target.value) }))} /></Field>
                         <Field label="Email" required><Input type="email" value={kyc.supervisorEmail} onChange={setText('supervisorEmail')} /></Field>
                         <Field label="Emergency contact name"><Input value={kyc.emergencyContactName} onChange={setText('emergencyContactName')} /></Field>
-                        <Field label="Emergency contact phone"><Input type="tel" value={kyc.emergencyContactPhone} onChange={setText('emergencyContactPhone')} /></Field>
+                        <Field label="Emergency contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.emergencyContactPhone} onChange={(e) => setKyc((p) => ({ ...p, emergencyContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
                       </CardContent>
                     </Card>
-                  </>
+                    </div>
+                  </div>
                 ) : (
-                  <>
+                  <div className="grid gap-5 lg:grid-cols-2 lg:items-start">
                     <Card>
                       <CardHeader><CardTitle>Organisation details</CardTitle></CardHeader>
                       <CardContent className="grid gap-4 md:grid-cols-2">
@@ -833,14 +844,14 @@ const RegistrationWizard = () => {
                       <CardContent className="grid gap-4 md:grid-cols-2">
                         <Field label="Contact person" required><Input value={kyc.contactPerson} onChange={setText('contactPerson')} /></Field>
                         <Field label="Contact person position" required><Input value={kyc.contactPersonPosition} onChange={setText('contactPersonPosition')} /></Field>
-                        <Field label="Phone" required><Input type="tel" value={kyc.phone} onChange={setText('phone')} /></Field>
+                        <Field label="Phone" required><Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} /></Field>
                         <Field label="Landline"><Input type="tel" value={kyc.landline} onChange={setText('landline')} /></Field>
                         <Field label="Secondary contact name"><Input value={kyc.secondaryContactName} onChange={setText('secondaryContactName')} /></Field>
-                        <Field label="Secondary contact phone"><Input type="tel" value={kyc.secondaryContactPhone} onChange={setText('secondaryContactPhone')} /></Field>
+                        <Field label="Secondary contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.secondaryContactPhone} onChange={(e) => setKyc((p) => ({ ...p, secondaryContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
                         <Field label="Secondary contact email" className="md:col-span-2"><Input type="email" value={kyc.secondaryContactEmail} onChange={setText('secondaryContactEmail')} /></Field>
                       </CardContent>
                     </Card>
-                  </>
+                  </div>
                 )}
 
                 <div className="flex justify-end">
@@ -880,6 +891,11 @@ const RegistrationWizard = () => {
                           <Badge className="bg-green-100 text-green-800 hover:bg-green-100 text-xs">
                             <CheckCircle className="mr-1 h-3 w-3" />{file ? 'Attached' : 'On file'}
                           </Badge>
+                        )}
+                        {(file || (stored && onFileIds[slot.key])) && (
+                          <Button type="button" size="sm" variant="outline" onClick={() => setPreview({ title: slot.label, file, docId: file ? undefined : onFileIds[slot.key], fileName: file?.name })}>
+                            <Eye className="mr-1 h-3 w-3" />Preview
+                          </Button>
                         )}
                         {file && (
                           <Button type="button" size="sm" variant="ghost" className="p-1 text-red-500 hover:text-red-700" onClick={() => handleRemoveFile(slot)} aria-label={`Remove ${slot.label}`}>
@@ -934,6 +950,15 @@ const RegistrationWizard = () => {
           </div>
         )}
       </div>
+
+      <DocumentPreviewDialog
+        open={!!preview}
+        onOpenChange={(o) => { if (!o) setPreview(null); }}
+        title={preview?.title || 'Document'}
+        file={preview?.file}
+        docId={preview?.docId}
+        fileName={preview?.fileName}
+      />
     </div>
   );
 };

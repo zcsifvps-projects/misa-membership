@@ -37,6 +37,9 @@ certificate, renewal and communication. Everything an admin does is recorded in 
 - **3-step registration wizard** (Account, Your details, Documents and submit) for Individuals, Students and Organisations
 - **Draft saved automatically**: progress is kept on the device, and returning members resume where they stopped
 - **Province and district** (10 provinces, 116 districts) captured for everyone
+- **Smart fields**: phone numbers space themselves as you type and accept `097 123 4567` or `+260 97 123 4567`; NRC numbers add their slashes (`123456/78/1`)
+- **Preview before you upload**: members can open any chosen file (PDF or image) in a window before submitting, and later preview or download what they uploaded
+- **Wide screens**: step 2 of the wizard shows the sections side by side; on phones they stack
 - **Student fields**: institution, course, expected graduation date, academic supervisor
 - **Document upload** (PDF, PNG, JPEG, up to 10 MB), checked by file content, stored under generated names
 - **Application tracking**: submitted, under review, more information requested, approved or rejected, with the admin's message
@@ -44,7 +47,6 @@ certificate, renewal and communication. Everything an admin does is recorded in 
 - **Membership number** in the format `MZ-YYYY-NNNN`
 - **Digital certificate**: print on desktop, one-tap PDF on phones, signatories set by admins
 - **Renewal reminders**: in-app banner plus e-mails at set stages before expiry
-- **E-mail confirmation** at sign-up: applications can be submitted only after the address is confirmed
 - **Set-password and reset-password** by e-mail link, with show/hide password
 - **Your data**: members can download a copy of everything held about them or delete their own account (payment records are kept without personal details)
 
@@ -115,7 +117,7 @@ Defined in `backend/prisma/schema.prisma` (MySQL). Main tables:
 
 | Table | Purpose |
 |-------|---------|
-| `user` | Accounts and member profile: role, membership status, tier, category, member number, province, district, reset-token hash, `emailVerifiedAt`, two-factor fields (encrypted secret, recovery-code hashes), `tokenValidAfter` (ends old sessions) |
+| `user` | Accounts and member profile: role, membership status, tier, category, member number, province, district, reset-token hash, two-factor fields (encrypted secret, recovery-code hashes), `tokenValidAfter` (ends old sessions) |
 | `registrationapplication` | KYC application: personal or organisation details, employment, supervisor, consent, review trail, rejection reason |
 | `document` | Uploaded files per application: type, status, verifier, rejection reason |
 | `subscription` | Membership period per user: tier, start and end date, amount, renewal reminder stage |
@@ -136,8 +138,8 @@ All routes are under `/api` and require a login unless listed as public. A test 
 
 | Group | Examples |
 |-------|----------|
-| Auth (public) | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/set-password`, `/auth/verify-email` |
-| Account | `GET /me/export`, `DELETE /me`, `POST /auth/resend-verification`; admins: `/auth/2fa/status`, `/auth/2fa/setup`, `/auth/2fa/enable`, `/auth/2fa/disable` |
+| Auth (public) | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/set-password` |
+| Account | `GET /me/export`, `DELETE /me`, admins: `/auth/2fa/status`, `/auth/2fa/setup`, `/auth/2fa/enable`, `/auth/2fa/disable` |
 | Members | `GET /members`, `GET/PUT/DELETE /members/:id`, `POST /members` (admin) |
 | Applications | `POST /applications`, `PUT /applications/:id`, `/applications/:id/under-review`, `/applications/:id/request-info` |
 | Documents | upload, list, single-document links that expire in 15 minutes |
@@ -148,7 +150,7 @@ All routes are under `/api` and require a login unless listed as public. A test 
 | Health (public) | `GET /health` returns `{"status":"ok"}` when the API and database are up |
 
 ### E-mail templates (`backend/src/emailTemplates.ts`)
-Welcome, e-mail confirmation, member invite, password reset, application under review, approved, rejected,
+Welcome, member invite, password reset, application under review, approved, rejected,
 more information needed, payment receipt, announcement, draft reminder, renewal reminder, account deleted.
 
 ---
@@ -205,7 +207,7 @@ docker start misa-mysql                   # if the container is stopped
 npm run dev                               # API on :3002 and the site on the address Vite prints
 ```
 Sign in with `par@misazambia.org.uk` or `pacb@misazambia.org.uk` and the `ADMIN_SEED_PASSWORD` you set.
-Without SMTP settings no e-mail is sent: the confirmation link for a new sign-up is printed in the API terminal instead.
+Without SMTP settings no e-mail is sent (it is only logged in the API terminal).
 If Vite prints a port other than 8080, set `APP_BASE_URL` in `backend/.env` to match.
 
 **4. Checks**
@@ -287,8 +289,8 @@ misa-platform/
 - Static security checks pass; the live checks, a real PrimePay payment and real e-mail delivery must be tested on your own setup.
 - Login tokens are kept in the browser's local storage (12-hour life, strict content-security policy). Moving them to HttpOnly cookies is a larger change that needs live testing and is still open. Two-factor sign-in is available for admins but not forced.
 - `npm audit`: the backend reports 0 issues; the frontend still lists `react-router` and `zod`, whose fixes need major upgrades (test before upgrading).
-- There is no CAPTCHA at sign-up (e-mail confirmation and per-address rate limits are used instead).
-- Added in the last pass and compiled and unit-tested but not yet exercised against a live database: e-mail confirmation, data export and deletion, admin two-factor sign-in, encrypted in-app backups. Test each once locally after `prisma db push`.
+- There is no CAPTCHA and no e-mail confirmation at sign-up (per-address rate limits apply), so someone can register with another person's address; admins review every application before approval.
+- Added in the last pass and compiled and unit-tested but not yet exercised against a live database: data export and deletion, admin two-factor sign-in, encrypted in-app backups. Test each once locally after `prisma db push`.
 - Landing-page fees are static on purpose (so search engines and the plain-text copy see them). Change them in `frontend/src/content/membership.json`, run `npm run sync:seo` and `npm run check:seo`, and keep them equal to the tier prices in the admin Tiers screen.
 - The legal wording of the policy pages is a plain-language draft and needs review by MISA and a lawyer (data-protection registration, data stored outside Zambia, retention periods, refund wording).
 - Data-protection duties (Zambia Data Protection Act, 2021) are MISA's responsibility; see `docs/SECURITY.md`. This README is not legal advice.

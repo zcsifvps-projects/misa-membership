@@ -1,4 +1,4 @@
-// Security regression tests.   Run:  cd server && npm run test:security
+// Security regression tests.   Run:  npm run test:security  (from the project root)
 //
 // Part 1 reads the source code and needs nothing running: it fails if someone later adds an unprotected
 // route, re-opens CORS, leaks raw errors, puts the session token back in a URL, and so on.
@@ -26,7 +26,7 @@ const routes = [...SOURCE.matchAll(ROUTE_RE)].map((m) => ({
 // Routes that are allowed to be reachable without a login token. Adding to this list is a security decision.
 const PUBLIC = new Set([
   'POST /api/auth/register', 'POST /api/auth/login', 'POST /api/auth/forgot-password',
-  'POST /api/auth/reset-password', 'POST /api/auth/set-password', 'POST /api/auth/verify-email',
+  'POST /api/auth/reset-password', 'POST /api/auth/set-password',
   'GET /api/membership-config', 'GET /api/config/certificate', 'GET /api/health',
   'GET /api/documents/file/:id',                 // does its own check (document link token or session)
   'POST /api/payments/mobile-money/callback',    // PrimePay server-to-server, credentials + provider confirmation
@@ -64,6 +64,16 @@ test('CORS is restricted, never open to every site', () => {
 
 test('raw error text is not sent to the browser', () => {
   assert.ok(!/res\.status\(500\)\.json\(\{ error: String\(/.test(SOURCE), 'use publicError(err) instead of String(err)');
+});
+
+test('user records sent to the browser never include credentials or two-factor secrets', () => {
+  const m = SOURCE.match(/const publicUser = \(u: any\) => \{[\s\S]*?\n\};/);
+  assert.ok(m, 'publicUser helper not found');
+  for (const field of ['password', 'resetToken', 'tokenValidAfter', 'totpSecret', 'totpRecoveryCodes']) {
+    assert.ok(m[0].includes(field), `publicUser must strip ${field}`);
+  }
+  // prisma.user.update(...) results must go through publicUser before they are returned
+  assert.ok(!/const updated = await prisma\.user\.update\([\s\S]{0,200}?\}\);\s*res\.json\(updated\)/.test(SOURCE), 'a raw user row is returned to the browser');
 });
 
 test('the session token is never accepted from a URL', () => {

@@ -10,7 +10,6 @@ import { RegistrationApproval } from '@/components/RegistrationApproval';
 import { MemberManagement } from '@/components/MemberManagement';
 import { MemberProfile } from '@/components/MemberProfile';
 import { MyDataCard } from '@/components/MyDataCard';
-import { EmailVerificationBanner } from '@/components/EmailVerificationBanner';
 import { MembershipCertificate } from '@/components/MembershipCertificate';
 import { KycApplicationForm } from '@/components/KycApplicationForm';
 import { memberService } from '@/services/memberService';
@@ -51,6 +50,9 @@ const Dashboard = () => {
   const { user, logout, hasRole, hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // Desktop: the menu can shrink to an icon rail; the choice is remembered on this device.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem('sidebarCollapsed') === '1'; } catch { return false; } });
+  const toggleSidebarCollapsed = () => setSidebarCollapsed((c) => { const n = !c; try { localStorage.setItem('sidebarCollapsed', n ? '1' : '0'); } catch { /* ignore */ } return n; });
   const [certificate, setCertificate] = useState<Document | null>(null);
   const [currentSubscription, setCurrentSubscription] = useState<Subscription | null>(null);
   const [userPayments, setUserPayments] = useState<Payment[]>([]);
@@ -298,6 +300,8 @@ const Dashboard = () => {
         registrationStatus={user.registrationStatus}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={toggleSidebarCollapsed}
       />
       </div>
 
@@ -316,7 +320,6 @@ const Dashboard = () => {
 
         <div className="flex-1 overflow-y-auto overflow-x-hidden">
           <div className="px-4 py-4 sm:px-5 sm:py-5 lg:px-8 lg:py-8">
-            {!isAdmin && <EmailVerificationBanner />}
             {renderContent()}
           </div>
         </div>

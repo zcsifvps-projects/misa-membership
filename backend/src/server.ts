@@ -19,7 +19,7 @@ import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapColl
 import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
-import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail, verifyEmailEmail } from './emailTemplates';
+import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -155,16 +155,6 @@ const JWT_AUDIENCE = 'misa-members';
 const JWT_SIGN_OPTIONS: jwt.SignOptions = { expiresIn: '12h', issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithm: 'HS256' };
 const JWT_VERIFY_OPTIONS: jwt.VerifyOptions = { issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithms: ['HS256'] };
 
-// E-mail confirmation links are signed tokens with their OWN audience, so they can never be used as a login token.
-const VERIFY_AUDIENCE = `${JWT_AUDIENCE}:verify-email`;
-async function sendVerificationEmail(user: { id: string; email: string; firstName: string; lastName: string }) {
-  const token = jwt.sign({ id: user.id, email: user.email, purpose: 'verify-email' }, JWT_SECRET as string, { expiresIn: '3d', issuer: JWT_ISSUER, audience: VERIFY_AUDIENCE, algorithm: 'HS256' });
-  const url = `${(process.env.APP_BASE_URL || 'http://localhost:8080').replace(/\/$/, '')}/verify-email?token=${encodeURIComponent(token)}`;
-  if (!isEmailConfigured() && process.env.NODE_ENV !== 'production') console.log(`[verify-email] SMTP is not set up. Confirmation link for ${user.email}: ${url}`);
-  const mail = verifyEmailEmail(`${user.firstName} ${user.lastName}`.trim(), url);
-  return sendEmail(user.email, mail.subject, mail.html);
-}
-
 // Reset / invite tokens are stored as a SHA-256 hash, so a leaked database or backup holds no working links.
 const hashToken = (raw: string): string => crypto.createHash('sha256').update(raw).digest('hex');
 
@@ -294,7 +284,7 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
     const hashed = await bcrypt.hash(String(password), 12);
     await prisma.user.update({
       where: { id: user.id },
-      data: { password: hashed, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date(), emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
+      data: { password: hashed, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date() },
     });
     res.json({ success: true, message: 'Your password has been set. You can now log in.' });
   } catch (err) {
@@ -303,39 +293,6 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
 };
 app.post('/api/auth/reset-password', authFlowLimiter, setOrResetPassword);
 app.post('/api/auth/set-password', authFlowLimiter, setOrResetPassword);
-
-// Confirm an e-mail address from the link in the message. Public, because the link is opened before signing in.
-app.post('/api/auth/verify-email', authFlowLimiter, async (req, res) => {
-  try {
-    const token = String(req.body?.token ?? '');
-    let payload: jwt.JwtPayload;
-    try {
-      payload = jwt.verify(token, JWT_SECRET as string, { issuer: JWT_ISSUER, audience: VERIFY_AUDIENCE, algorithms: ['HS256'] }) as jwt.JwtPayload;
-    } catch {
-      return res.status(400).json({ error: 'This confirmation link is invalid or has expired. Sign in and ask for a new one.' });
-    }
-    if (payload.purpose !== 'verify-email' || !payload.id) return res.status(400).json({ error: 'This confirmation link is not valid.' });
-    const user = await prisma.user.findUnique({ where: { id: String(payload.id) } });
-    // The link is tied to the address it was sent to: if the address changed since, it no longer counts.
-    if (!user || user.email !== payload.email) return res.status(400).json({ error: 'This confirmation link is no longer valid. Sign in and ask for a new one.' });
-    if (!user.emailVerifiedAt) {
-      await prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
-      await logAction({ action: 'user.email_verified', category: 'auth', userId: user.id, userName: `${user.firstName} ${user.lastName}`, userEmail: user.email, userRole: user.role, description: 'Email address confirmed', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info' });
-    }
-    res.json({ success: true });
-  } catch (err) { res.status(500).json({ error: publicError(err) }); }
-});
-
-app.post('/api/auth/resend-verification', authenticateToken, authFlowLimiter, async (req, res) => {
-  try {
-    const user = await prisma.user.findUnique({ where: { id: (req as any).user.id } });
-    if (!user) return res.status(404).json({ error: 'Account not found' });
-    if (user.emailVerifiedAt) return res.json({ success: true, alreadyVerified: true });
-    if (authEmailCoolingDown(user.id)) return res.status(429).json({ error: 'We sent a link a moment ago. Please check your inbox (and spam folder) and try again in 2 minutes.' });
-    await sendVerificationEmail(user);
-    res.json({ success: true });
-  } catch (err) { res.status(500).json({ error: publicError(err) }); }
-});
 
 // Public endpoint: limit sign-ups per IP so it cannot be used to flood the database or send mail.
 const registerLimiter = rateLimit({
@@ -393,7 +350,8 @@ app.post('/api/auth/register', registerLimiter, async (req, res) => {
         membershipTier,
         membershipCategory,
         membershipStatus: 'pending',
-        registrationStatus: 'draft'
+        registrationStatus: 'draft',
+        lastLogin: new Date()   // signing up signs you in, so the profile must not say "Never"
       },
       select: {
         id: true,
@@ -431,8 +389,7 @@ app.post('/api/auth/register', registerLimiter, async (req, res) => {
       JWT_SIGN_OPTIONS
     );
 
-    // (The welcome email is sent when the application is submitted, not at sign-up.) The confirmation link goes out now.
-    sendVerificationEmail(user).catch((e) => console.error('verification email failed:', e));
+    // (The welcome email is sent when the application is submitted, not at sign-up.)
     res.status(201).json({ user: { ...user, registrationStatus: 'draft' }, token });
   } catch (err) {
     console.error('Registration error:', err);
@@ -544,7 +501,6 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       user: {
         id: user.id,
         email: user.email,
-        emailVerified: !!user.emailVerifiedAt,
         firstName: user.firstName,
         lastName: user.lastName,
         role: user.role,
@@ -630,8 +586,7 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
         registrationStatus: true,
         registrationDate: true,
         approvalDate: true,
-        approvedBy: true,
-        emailVerifiedAt: true
+        approvedBy: true
       }
     });
 
@@ -639,8 +594,7 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    const { emailVerifiedAt, ...rest } = userData;
-    res.json({ user: { ...rest, emailVerified: !!emailVerifiedAt } });
+    res.json({ user: userData });
   } catch (err) {
     res.status(500).json({ error: 'Failed to get user data' });
   }
@@ -1158,7 +1112,7 @@ app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
       description: `${updated.firstName} ${updated.lastName} marked ${isAssociate ? 'as associate (50% fee)' : 'as standard member'}`,
       ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
     });
-    res.json(updated);
+    res.json(publicUser(updated));
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }
@@ -1169,7 +1123,8 @@ app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
 const publicUser = (u: any) => {
   if (!u) return u;
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { password, resetToken, resetTokenExpiry, ...safe } = u;
+  // Never send credentials or security state to a browser: password hash, reset token, session cut-off, 2FA secret and recovery codes.
+  const { password, resetToken, resetTokenExpiry, tokenValidAfter, totpSecret, totpRecoveryCodes, ...safe } = u;
   return safe;
 };
 
@@ -1367,7 +1322,7 @@ app.put('/api/members/:id', authenticateToken, async (req, res) => {
       where: { id: req.params.id },
       data,
     });
-    res.json(updated);
+    res.json(publicUser(updated));
   } catch (err) {
     console.error('PUT /api/members/:id failed:', err);
     res.status(500).json({ error: publicError(err) });
@@ -1676,13 +1631,6 @@ app.get('/api/applications/mine', authenticateToken, async (req, res) => {
 
 app.post('/api/applications', authenticateToken, async (req, res) => {
   try {
-    // Applications need a confirmed e-mail address (when e-mail is set up, so a link can actually be delivered).
-    if (isEmailConfigured()) {
-      const me = await prisma.user.findUnique({ where: { id: (req as any).user.id }, select: { emailVerifiedAt: true, role: true } });
-      if (me && me.role === 'member' && !me.emailVerifiedAt) {
-        return res.status(403).json({ code: 'EMAIL_NOT_VERIFIED', error: 'Please confirm your email address first. We sent you a link when you signed up.' });
-      }
-    }
     // Validate compliance rules
     const { membershipCategory, membershipTier, firstName, lastName, email, jobTitle, currentEmployer, organization, organizationType, ownership, supervisorName, supervisorEmail } = req.body;
 

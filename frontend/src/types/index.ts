@@ -90,6 +90,7 @@ export interface User {
   updatedAt: string;
   lastLogin?: string;
   registrationStatus?: RegistrationStatus;
+  emailVerified?: boolean;
   registrationDate?: string;
   approvalDate?: string;
   approvedBy?: string;

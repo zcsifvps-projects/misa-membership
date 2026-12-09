@@ -56,7 +56,7 @@ those 13 checks are written but **were not run**. Run them once on your machine 
 4. **Dependencies not audited.** `npm audit` needs internet access; earlier runs reported 27 findings (3
    critical). Run `npm audit --omit=dev` in both folders and send me the output.
 5. **Backups are plain SQL on the same server** (contain all personal data). Encrypt them and copy them off the
-   server (see `deploy/SETUP_VPS.md`).
+   server (see `docs/DEPLOYMENT.md`).
 6. **Uploads are not virus-scanned** (type and content-type checked only).
 7. **Account enumeration is accepted in two places** for usability: "email already registered" at sign-up and the
    "account set up by MISA, no password yet" message at login.
@@ -64,14 +64,33 @@ those 13 checks are written but **were not run**. Run them once on your machine 
    per server process.
 
 ## Before going live: checklist
-- [ ] `cd server && npx prisma db push` (adds `tokenValidAfter`), then `npx tsc --noEmit` in `backend/` and the root
+- [ ] `cd backend && npx prisma db push` (adds `tokenValidAfter`), then `npx tsc --noEmit` in `backend/` and `npm run typecheck` at the root
 - [ ] `backend/.env` on the VPS: `NODE_ENV=production`, `CORS_ORIGINS=https://misamembership.online`, a **new**
       `JWT_SECRET` (`openssl rand -hex 32`), new DB password, new PrimePay and Brevo keys, PrimePay callback
       username/password **set** (callbacks are refused while they are empty), `chmod 600 backend/.env`
-- [ ] Rotate both admin passwords: `cd server && npx ts-node src/setAdminPassword.ts <email>`
+- [ ] Rotate both admin passwords: `cd backend && npm run set-admin-password -- <email>`
 - [ ] Deploy the new `deploy/nginx.misamembership.online.conf`, run certbot, confirm HTTP redirects to HTTPS
 - [ ] Check headers: `curl -sI https://misamembership.online | grep -iE "strict|content-security|x-frame|nosniff"`
-- [ ] Run the live tests against a local copy: `cd server && npm run test:security`
+- [ ] Run the live tests against a local copy: `cd backend && npm run test:security`
 - [ ] One real test payment, and one failed one, with PrimePay's test credentials
 - [ ] `git log --all -p -S'Misa#' | head` prints nothing; `git ls-files | grep -Ei "\.env|\.sql|uploads/"` prints nothing
-- [ ] Decide on `ADMIN_ALLOWED_IPS`; decide on two-factor for admins
+- [ ] Decide on `ADMIN_ALLOWED_IPS`; each admin turns on two-factor (Settings); set `BACKUP_ENCRYPTION_KEY` and `BACKUP_PASSPHRASE`
+
+---
+
+## Update, 8 December 2026: items closed since the audit
+
+| Item | Status |
+|---|---|
+| Announcement e-mails ignored the "agree to communications" box | Fixed: only members who agreed are e-mailed; the admin sees how many were sent and how many skipped. Everyone still sees the announcement in the dashboard |
+| No e-mail verification at sign-up | Added: signed 3-day confirmation link (own audience, cannot be used as a login token); applications need a confirmed address when e-mail is configured. Setting a password through an e-mailed link also confirms the address |
+| No self-service data export or deletion | Added: `GET /api/me/export`, `DELETE /api/me` (password required, members only). Deletion removes personal details, applications, documents (files too) and announcement receipts; payment and subscription rows stay without personal details; audit entries are anonymised |
+| No two-factor sign-in for admins | Added: TOTP (RFC 6238, checked against the official test vectors), encrypted secret, 8 single-use recovery codes, lock after 5 wrong codes, audit entries. **Not forced**: each admin must turn it on. `npm run reset-2fa -- <email>` clears it from the server |
+| Backups were plain SQL | Optional AES-256-GCM encryption for in-app backups (`BACKUP_ENCRYPTION_KEY`) and AES-256 for the nightly script (`BACKUP_PASSPHRASE`). **Turn it on in production and keep the passphrase off the server** |
+| Placeholder backup routes | Removed (they stored rows but never ran a backup or restore) |
+| `npm audit` findings (backend) | 0: `uuid` replaced by Node's `crypto.randomUUID`, `nodemailer` upgraded, `qs` pinned. Frontend: `react-router` and `zod` remain (fixes are major upgrades) |
+| Backup run returned raw error text | Now uses the generic error helper |
+
+Still open: login token in localStorage (HttpOnly cookies), two-factor not mandatory, no CAPTCHA, member-uploaded files are not virus-scanned, and the data-protection registration and legal reviews listed above.
+
+How these were checked: the backend and frontend type-check with no errors; the TOTP code, recovery codes, secret encryption and backup encryption have automated or scripted tests (including wrong-key and tampered-file cases); the route-guard test still passes. They have not been exercised against a live database, e-mail service or payment provider, so test each flow once locally before relying on it.

@@ -26,7 +26,7 @@ const routes = [...SOURCE.matchAll(ROUTE_RE)].map((m) => ({
 // Routes that are allowed to be reachable without a login token. Adding to this list is a security decision.
 const PUBLIC = new Set([
   'POST /api/auth/register', 'POST /api/auth/login', 'POST /api/auth/forgot-password',
-  'POST /api/auth/reset-password', 'POST /api/auth/set-password',
+  'POST /api/auth/reset-password', 'POST /api/auth/set-password', 'POST /api/auth/verify-email',
   'GET /api/membership-config', 'GET /api/config/certificate', 'GET /api/health',
   'GET /api/documents/file/:id',                 // does its own check (document link token or session)
   'POST /api/payments/mobile-money/callback',    // PrimePay server-to-server, credentials + provider confirmation

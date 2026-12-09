@@ -9,6 +9,8 @@ import { AuditLogViewer } from '@/components/AuditLogViewer';
 import { RegistrationApproval } from '@/components/RegistrationApproval';
 import { MemberManagement } from '@/components/MemberManagement';
 import { MemberProfile } from '@/components/MemberProfile';
+import { MyDataCard } from '@/components/MyDataCard';
+import { EmailVerificationBanner } from '@/components/EmailVerificationBanner';
 import { MembershipCertificate } from '@/components/MembershipCertificate';
 import { KycApplicationForm } from '@/components/KycApplicationForm';
 import { memberService } from '@/services/memberService';
@@ -247,9 +249,9 @@ const Dashboard = () => {
           <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />
         );
       case 'settings':
-        return isAdmin ? <SettingsTab /> : <MemberProfile isOwnProfile={true} userId={user.id} />;
+        return isAdmin ? <SettingsTab /> : <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} /><MyDataCard /></div>;
       case 'profile':
-        return <MemberProfile isOwnProfile={true} userId={user.id} />;
+        return <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} />{!isAdmin && <MyDataCard />}</div>;
       case 'certificate':
         return (
           <div className="space-y-6">
@@ -314,6 +316,7 @@ const Dashboard = () => {
 
         <div className="flex-1 overflow-y-auto overflow-x-hidden">
           <div className="px-4 py-4 sm:px-5 sm:py-5 lg:px-8 lg:py-8">
+            {!isAdmin && <EmailVerificationBanner />}
             {renderContent()}
           </div>
         </div>

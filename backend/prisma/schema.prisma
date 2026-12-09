@@ -189,6 +189,10 @@ model user {
   lastLogin                    DateTime?
   lastReminderAt               DateTime?
   tokenValidAfter              DateTime?
+  totpSecret                   String?   @db.Text
+  emailVerifiedAt              DateTime?
+  totpEnabled                  Boolean   @default(false)
+  totpRecoveryCodes            String?   @db.Text
   registrationStatus           String?
   registrationDate             DateTime?
   approvalDate                 DateTime?

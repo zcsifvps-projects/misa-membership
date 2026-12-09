@@ -145,3 +145,22 @@ export const renewalReminderEmail = (name: string, daysLeft: number, endDate: Da
     { label: 'Renew my membership', url: renewUrl }
   ),
 });
+
+export const accountDeletedEmail = (name: string) => ({
+  subject: 'Your MISA Zambia account has been deleted',
+  html: shell(
+    `Goodbye ${name}`,
+    `<p>As you asked, your personal details and uploaded documents were deleted from the MISA Zambia Membership Platform and your account can no longer be used to sign in.</p>
+     <p>Payment and subscription records are kept without your personal details, because MISA must keep financial records. If you did not ask for this, contact MISA Zambia straight away.</p>`
+  ),
+});
+
+export const verifyEmailEmail = (name: string, verifyUrl: string) => ({
+  subject: 'Confirm your email address for MISA Zambia',
+  html: shell(
+    `Hello ${esc(name)}, please confirm your email`,
+    `<p>Thank you for creating an account on the MISA Zambia Membership Platform. Please confirm that this email address is yours so we can process your application.</p>
+     <p>The link works for 3 days. If you did not create an account, you can ignore this message.</p>`,
+    { label: 'Confirm my email', url: verifyUrl }
+  ),
+});

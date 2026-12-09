@@ -67,14 +67,17 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
 
     setLoading(true);
     try {
-      await memberService.createAnnouncement({
+      const result = await memberService.createAnnouncement({
         title,
         content,
         target,
         senderId: user.id,
         recipientIds: target === 'custom' ? selectedMemberIds : undefined
       });
-      toast.success('Announcement broadcasted successfully');
+      const emailed = result?.emailed ?? 0;
+      const skipped = result?.skippedNoConsent ?? 0;
+      toast.success('Announcement published in the dashboard',
+        { description: `${emailed} e-mailed.${skipped ? ` ${skipped} not e-mailed because they did not agree to receive communications.` : ''}` });
       setTitle('');
       setContent('');
       setTarget('all');

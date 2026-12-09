@@ -44,7 +44,9 @@ certificate, renewal and communication. Everything an admin does is recorded in 
 - **Membership number** in the format `MZ-YYYY-NNNN`
 - **Digital certificate**: print on desktop, one-tap PDF on phones, signatories set by admins
 - **Renewal reminders**: in-app banner plus e-mails at set stages before expiry
+- **E-mail confirmation** at sign-up: applications can be submitted only after the address is confirmed
 - **Set-password and reset-password** by e-mail link, with show/hide password
+- **Your data**: members can download a copy of everything held about them or delete their own account (payment records are kept without personal details)
 
 ### Public Website and Compliance
 - **Plain-language landing page**: who MISA Zambia is, who can join, fees, how to apply, and nine FAQs
@@ -61,10 +63,12 @@ certificate, renewal and communication. Everything an admin does is recorded in 
 - **Draft reminders**: one click e-mails everyone who signed up but never submitted (limited to once per 7 days per person)
 - **Payments**: completed payments with payer details and total received
 - **Membership tiers**: edit fees and features (Bronze, Silver, Gold, Student, Institutional, Associate)
-- **Announcements**: target all, active members, a tier or students; e-mailed to the audience
+- **Announcements**: target all, active members, a tier or students; shown in every member's dashboard and e-mailed only to members who agreed to receive communications (the admin sees how many were e-mailed)
 - **Analytics**: members by tier, category, status and province/district
 - **Backup and disaster recovery**: real `mysqldump` backups from the Backup tab
 - **Audit logs**: filterable, exportable, cannot be deleted from the app
+- **Two-factor sign-in for admins** (authenticator app and one-time recovery codes), set up from Settings
+- **Encrypted backups** (optional): in-app and nightly backups can be encrypted with a passphrase
 - **Admin password rotation** script and optional IP restriction for admin access
 
 ---
@@ -111,7 +115,7 @@ Defined in `backend/prisma/schema.prisma` (MySQL). Main tables:
 
 | Table | Purpose |
 |-------|---------|
-| `user` | Accounts and member profile: role, membership status, tier, category, member number, province, district, reset-token hash, `tokenValidAfter` (ends old sessions) |
+| `user` | Accounts and member profile: role, membership status, tier, category, member number, province, district, reset-token hash, `emailVerifiedAt`, two-factor fields (encrypted secret, recovery-code hashes), `tokenValidAfter` (ends old sessions) |
 | `registrationapplication` | KYC application: personal or organisation details, employment, supervisor, consent, review trail, rejection reason |
 | `document` | Uploaded files per application: type, status, verifier, rejection reason |
 | `subscription` | Membership period per user: tier, start and end date, amount, renewal reminder stage |
@@ -120,7 +124,7 @@ Defined in `backend/prisma/schema.prisma` (MySQL). Main tables:
 | `systemconfig` | Key/value settings such as certificate signatories |
 | `announcement`, `announcementrecipient` | Messages and who received or read them |
 | `auditlog` | Who did what, when, from which address |
-| `backupconfig`, `backup`, `restorepoint`, `disasterrecoveryplan` | Backup tab data |
+| `backup`, `backupconfig` | Records of backups made from the Backup tab (`restorepoint` and `disasterrecoveryplan` are unused leftovers) |
 
 Tier keys: `bronze`, `silver`, `gold`, `student`, `institutional`, `associate`. Students are category `individual` with tier `student`.
 
@@ -132,7 +136,8 @@ All routes are under `/api` and require a login unless listed as public. A test 
 
 | Group | Examples |
 |-------|----------|
-| Auth (public) | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/set-password` |
+| Auth (public) | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/set-password`, `/auth/verify-email` |
+| Account | `GET /me/export`, `DELETE /me`, `POST /auth/resend-verification`; admins: `/auth/2fa/status`, `/auth/2fa/setup`, `/auth/2fa/enable`, `/auth/2fa/disable` |
 | Members | `GET /members`, `GET/PUT/DELETE /members/:id`, `POST /members` (admin) |
 | Applications | `POST /applications`, `PUT /applications/:id`, `/applications/:id/under-review`, `/applications/:id/request-info` |
 | Documents | upload, list, single-document links that expire in 15 minutes |
@@ -143,8 +148,8 @@ All routes are under `/api` and require a login unless listed as public. A test 
 | Health (public) | `GET /health` returns `{"status":"ok"}` when the API and database are up |
 
 ### E-mail templates (`backend/src/emailTemplates.ts`)
-Welcome, member invite, password reset, application under review, approved, rejected, more information needed,
-payment receipt, announcement, draft reminder, renewal reminder.
+Welcome, e-mail confirmation, member invite, password reset, application under review, approved, rejected,
+more information needed, payment receipt, announcement, draft reminder, renewal reminder, account deleted.
 
 ---
 
@@ -169,7 +174,7 @@ Login returns a 12-hour token. The role is read from the database on every reque
 
 - Use `npx prisma db push` for schema changes (the project has always used it). Never add `--accept-data-loss` outside local development.
 - Member documents live in `uploads/` outside the web root; nginx returns 404 for direct `/uploads/` access and files are served only through authenticated API routes.
-- Backups: the Backup tab dumps the database only; `deploy/backup.sh` (cron) also archives `uploads/`. Keep a copy off the server.
+- Backups: the Backup tab dumps the database only; `deploy/backup.sh` (cron) also archives `uploads/`. Set `BACKUP_ENCRYPTION_KEY` (app) and `BACKUP_PASSPHRASE` (cron) so backups are encrypted, keep the passphrase off the server, and keep a copy of the files off the server.
 - Hard-refresh (Ctrl+Shift+R) after a frontend build before judging a fix: cached files have misled testing before.
 - `npm install --legacy-peer-deps` is required for this project.
 - Without SMTP settings e-mails are logged, not sent. Without PrimePay settings payments and callbacks are refused.
@@ -200,12 +205,14 @@ docker start misa-mysql                   # if the container is stopped
 npm run dev                               # API on :3002 and the site on the address Vite prints
 ```
 Sign in with `par@misazambia.org.uk` or `pacb@misazambia.org.uk` and the `ADMIN_SEED_PASSWORD` you set.
+Without SMTP settings no e-mail is sent: the confirmation link for a new sign-up is printed in the API terminal instead.
 If Vite prints a port other than 8080, set `APP_BASE_URL` in `backend/.env` to match.
 
 **4. Checks**
 ```bash
 npm run typecheck                         # frontend and backend
 npm run test:security                     # 14 static checks; 13 more run when the API is up
+npm run test:unit                         # two-factor (RFC 6238 vectors) and recovery-code tests
 npm run check:seo                         # SEO and compliance checks (no server needed)
 npm run sync:seo                          # regenerate index.html structured data after editing frontend/src/content/*.json
 ```
@@ -278,17 +285,18 @@ misa-platform/
 ## Status and Known Limitations
 
 - Static security checks pass; the live checks, a real PrimePay payment and real e-mail delivery must be tested on your own setup.
-- Login tokens are kept in the browser's local storage; moving to HttpOnly cookies and two-factor sign-in for admins are recommended next steps.
-- `npm audit` still lists: `nodemailer` (needs a major upgrade, low exposure with one fixed SMTP host), `uuid` (only used in the seed script), `react-router` and `zod` (fixes need major upgrades; test before upgrading).
+- Login tokens are kept in the browser's local storage (12-hour life, strict content-security policy). Moving them to HttpOnly cookies is a larger change that needs live testing and is still open. Two-factor sign-in is available for admins but not forced.
+- `npm audit`: the backend reports 0 issues; the frontend still lists `react-router` and `zod`, whose fixes need major upgrades (test before upgrading).
+- There is no CAPTCHA at sign-up (e-mail confirmation and per-address rate limits are used instead).
+- Added in the last pass and compiled and unit-tested but not yet exercised against a live database: e-mail confirmation, data export and deletion, admin two-factor sign-in, encrypted in-app backups. Test each once locally after `prisma db push`.
 - Landing-page fees are static on purpose (so search engines and the plain-text copy see them). Change them in `frontend/src/content/membership.json`, run `npm run sync:seo` and `npm run check:seo`, and keep them equal to the tier prices in the admin Tiers screen.
 - The legal wording of the policy pages is a plain-language draft and needs review by MISA and a lawyer (data-protection registration, data stored outside Zambia, retention periods, refund wording).
 - Data-protection duties (Zambia Data Protection Act, 2021) are MISA's responsibility; see `docs/SECURITY.md`. This README is not legal advice.
 
 ## Roadmap
 - Search Console and Bing set-up, sitemap submission and the post-deploy checks in `docs/SEO_AEO_GEO.md`
-- HttpOnly cookie sessions and admin two-factor sign-in
-- Remove the old placeholder backup routes (`/api/backup/configs` and similar) and encrypt backups
-- E-mail verification or CAPTCHA at sign-up, member self-service data export and deletion
+- HttpOnly cookie sessions; force two-factor for admins
+- CAPTCHA at sign-up if spam appears
 - Production PrimePay credentials and a recorded end-to-end payment test
 
 ---

@@ -6,7 +6,7 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, otp?: string) => Promise<void>;
   logout: () => void;
   register: (userData: RegisterData) => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -80,7 +80,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string, otp?: string) => {
     setIsLoading(true);
     try {
       const response = await fetch('/api/auth/login', {
@@ -88,12 +88,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, ...(otp ? { otp } : {}) }),
       });
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.error || 'Login failed');
+        // `code` lets the sign-in screen ask for the two-factor code (2FA_REQUIRED) instead of showing a failure.
+        throw Object.assign(new Error(error.error || 'Login failed'), { code: error.code as string | undefined });
       }
 
       const data = await response.json();

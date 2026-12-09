@@ -19,6 +19,8 @@ const Login = () => {
   const [resetSent, setResetSent] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [showPw, setShowPw] = useState(false);
+  const [needOtp, setNeedOtp] = useState(false);
+  const [otp, setOtp] = useState('');
   const { login, isLoading } = useAuth();
   const navigate = useNavigate();
 
@@ -27,10 +29,13 @@ const Login = () => {
     setError('');
 
     try {
-      await login(email, password);
+      await login(email, password, needOtp ? otp.trim() : undefined);
       navigate('/dashboard');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      const code = (err as { code?: string })?.code;
+      if (code === '2FA_REQUIRED') { setNeedOtp(true); setOtp(''); return; }
+      if (code === '2FA_INVALID' || code === '2FA_LOCKED') { setNeedOtp(true); setOtp(''); setError(msg); return; }
       // Account-state messages ("set up by MISA, no password yet", "too many attempts") are shown
       // as sent by the server; anything else keeps the generic wording.
       if (/no password yet|too many/i.test(msg)) setError(msg);
@@ -101,6 +106,23 @@ const Login = () => {
                   {showPw ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                 </button>
               </div>
+            </div>
+            )}
+            {mode === 'login' && needOtp && (
+            <div className="space-y-2">
+              <Label htmlFor="otp" className="text-gray-700">Two-factor code</Label>
+              <Input
+                id="otp"
+                inputMode="text"
+                autoComplete="one-time-code"
+                autoFocus
+                placeholder="6-digit code or recovery code"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+                className="h-11"
+                required
+              />
+              <p className="text-xs text-gray-500">Open your authenticator app and enter the current code for MISA Zambia.</p>
             </div>
             )}
             {mode === 'login' ? (

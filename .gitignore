@@ -16,6 +16,7 @@ backups/
 *.sql.gz
 !backend/prisma/migrations/**/*.sql
 *.tar.gz
+*.enc
 *.zip
 
 # logs, tool folders, editor and OS files

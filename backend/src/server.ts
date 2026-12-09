@@ -4,9 +4,13 @@ import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import https from 'https';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import { createBackupEncryptor, MIN_PASSPHRASE_LENGTH } from './backupCrypto';
+import { verifyTotp, generateTotpSecret, otpauthUri, encryptSecret, decryptSecret, generateRecoveryCodes, consumeRecoveryCode } from './totp';
+import { pipeline as streamPipeline } from 'stream/promises';
+import zlib from 'zlib';
 import { execFile } from 'child_process';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
@@ -15,7 +19,7 @@ import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapColl
 import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
-import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail } from './emailTemplates';
+import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail, verifyEmailEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -86,6 +90,22 @@ const actorOf = (req: express.Request): { userId: string; userName: string; user
   return { userId: u?.id || 'system', userName: u?.email || 'System', userEmail: u?.email || '' };
 };
 
+// Two-factor sign-in (TOTP). The secret is encrypted in the database with TOTP_ENCRYPTION_KEY, or JWT_SECRET if that is
+// not set. After 5 wrong codes an account is locked for 15 minutes, on top of the per-address login limiter.
+const TOTP_KEY = (process.env.TOTP_ENCRYPTION_KEY || JWT_SECRET) as string;
+const twoFactorFailures = new Map<string, { count: number; until: number }>();
+const twoFactorLocked = (id: string): boolean => {
+  const f = twoFactorFailures.get(id);
+  if (!f) return false;
+  if (f.until && f.until < Date.now()) { twoFactorFailures.delete(id); return false; }
+  return f.count >= 5;
+};
+const twoFactorFailed = (id: string) => {
+  const f = twoFactorFailures.get(id) || { count: 0, until: 0 };
+  f.count += 1; f.until = Date.now() + 15 * 60 * 1000;
+  twoFactorFailures.set(id, f);
+};
+
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -134,6 +154,16 @@ const JWT_ISSUER = 'misa-membership';
 const JWT_AUDIENCE = 'misa-members';
 const JWT_SIGN_OPTIONS: jwt.SignOptions = { expiresIn: '12h', issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithm: 'HS256' };
 const JWT_VERIFY_OPTIONS: jwt.VerifyOptions = { issuer: JWT_ISSUER, audience: JWT_AUDIENCE, algorithms: ['HS256'] };
+
+// E-mail confirmation links are signed tokens with their OWN audience, so they can never be used as a login token.
+const VERIFY_AUDIENCE = `${JWT_AUDIENCE}:verify-email`;
+async function sendVerificationEmail(user: { id: string; email: string; firstName: string; lastName: string }) {
+  const token = jwt.sign({ id: user.id, email: user.email, purpose: 'verify-email' }, JWT_SECRET as string, { expiresIn: '3d', issuer: JWT_ISSUER, audience: VERIFY_AUDIENCE, algorithm: 'HS256' });
+  const url = `${(process.env.APP_BASE_URL || 'http://localhost:8080').replace(/\/$/, '')}/verify-email?token=${encodeURIComponent(token)}`;
+  if (!isEmailConfigured() && process.env.NODE_ENV !== 'production') console.log(`[verify-email] SMTP is not set up. Confirmation link for ${user.email}: ${url}`);
+  const mail = verifyEmailEmail(`${user.firstName} ${user.lastName}`.trim(), url);
+  return sendEmail(user.email, mail.subject, mail.html);
+}
 
 // Reset / invite tokens are stored as a SHA-256 hash, so a leaked database or backup holds no working links.
 const hashToken = (raw: string): string => crypto.createHash('sha256').update(raw).digest('hex');
@@ -264,7 +294,7 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
     const hashed = await bcrypt.hash(String(password), 12);
     await prisma.user.update({
       where: { id: user.id },
-      data: { password: hashed, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date() },
+      data: { password: hashed, resetToken: null, resetTokenExpiry: null, tokenValidAfter: new Date(), emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
     });
     res.json({ success: true, message: 'Your password has been set. You can now log in.' });
   } catch (err) {
@@ -273,6 +303,39 @@ const setOrResetPassword = async (req: express.Request, res: express.Response) =
 };
 app.post('/api/auth/reset-password', authFlowLimiter, setOrResetPassword);
 app.post('/api/auth/set-password', authFlowLimiter, setOrResetPassword);
+
+// Confirm an e-mail address from the link in the message. Public, because the link is opened before signing in.
+app.post('/api/auth/verify-email', authFlowLimiter, async (req, res) => {
+  try {
+    const token = String(req.body?.token ?? '');
+    let payload: jwt.JwtPayload;
+    try {
+      payload = jwt.verify(token, JWT_SECRET as string, { issuer: JWT_ISSUER, audience: VERIFY_AUDIENCE, algorithms: ['HS256'] }) as jwt.JwtPayload;
+    } catch {
+      return res.status(400).json({ error: 'This confirmation link is invalid or has expired. Sign in and ask for a new one.' });
+    }
+    if (payload.purpose !== 'verify-email' || !payload.id) return res.status(400).json({ error: 'This confirmation link is not valid.' });
+    const user = await prisma.user.findUnique({ where: { id: String(payload.id) } });
+    // The link is tied to the address it was sent to: if the address changed since, it no longer counts.
+    if (!user || user.email !== payload.email) return res.status(400).json({ error: 'This confirmation link is no longer valid. Sign in and ask for a new one.' });
+    if (!user.emailVerifiedAt) {
+      await prisma.user.update({ where: { id: user.id }, data: { emailVerifiedAt: new Date() } });
+      await logAction({ action: 'user.email_verified', category: 'auth', userId: user.id, userName: `${user.firstName} ${user.lastName}`, userEmail: user.email, userRole: user.role, description: 'Email address confirmed', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info' });
+    }
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+app.post('/api/auth/resend-verification', authenticateToken, authFlowLimiter, async (req, res) => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: (req as any).user.id } });
+    if (!user) return res.status(404).json({ error: 'Account not found' });
+    if (user.emailVerifiedAt) return res.json({ success: true, alreadyVerified: true });
+    if (authEmailCoolingDown(user.id)) return res.status(429).json({ error: 'We sent a link a moment ago. Please check your inbox (and spam folder) and try again in 2 minutes.' });
+    await sendVerificationEmail(user);
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
 
 // Public endpoint: limit sign-ups per IP so it cannot be used to flood the database or send mail.
 const registerLimiter = rateLimit({
@@ -368,7 +431,8 @@ app.post('/api/auth/register', registerLimiter, async (req, res) => {
       JWT_SIGN_OPTIONS
     );
 
-    // (The welcome email is sent when the application is submitted, not at sign-up.)
+    // (The welcome email is sent when the application is submitted, not at sign-up.) The confirmation link goes out now.
+    sendVerificationEmail(user).catch((e) => console.error('verification email failed:', e));
     res.status(201).json({ user: { ...user, registrationStatus: 'draft' }, token });
   } catch (err) {
     console.error('Registration error:', err);
@@ -414,6 +478,35 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(403).json({ error: 'Admin sign-in is not allowed from this network.' });
     }
 
+    // Second step for accounts with two-factor sign-in turned on: a 6-digit app code, or a one-time recovery code.
+    if (user.totpEnabled && user.totpSecret) {
+      if (twoFactorLocked(user.id)) {
+        return res.status(429).json({ code: '2FA_LOCKED', error: 'Too many wrong codes. Try again in 15 minutes.' });
+      }
+      const otp = String(req.body?.otp ?? '').trim();
+      if (!otp) {
+        return res.status(401).json({ code: '2FA_REQUIRED', error: 'Enter the 6-digit code from your authenticator app.' });
+      }
+      let codeOk = false;
+      try { codeOk = verifyTotp(decryptSecret(user.totpSecret, TOTP_KEY), otp); } catch (e) { console.error('2FA secret could not be read:', e instanceof Error ? e.message : e); }
+      if (!codeOk && user.totpRecoveryCodes) {
+        try {
+          const left = consumeRecoveryCode(JSON.parse(user.totpRecoveryCodes) as string[], otp);
+          if (left) {
+            codeOk = true;
+            await prisma.user.update({ where: { id: user.id }, data: { totpRecoveryCodes: JSON.stringify(left) } });
+            await logAction({ action: 'auth.2fa.recovery_used', category: 'auth', userId: user.id, userName: `${user.firstName} ${user.lastName}`, userEmail: user.email, userRole: user.role, description: `A recovery code was used to sign in (${left.length} left)`, ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'warning' });
+          }
+        } catch { /* unreadable recovery codes: treat as no match */ }
+      }
+      if (!codeOk) {
+        twoFactorFailed(user.id);
+        await logAction({ action: 'auth.2fa.failed', category: 'auth', userId: user.id, userName: `${user.firstName} ${user.lastName}`, userEmail: user.email, userRole: user.role, description: 'Wrong two-factor code at sign-in', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'warning' });
+        return res.status(401).json({ code: '2FA_INVALID', error: 'That code is not correct. Try the newest code in your app.' });
+      }
+      twoFactorFailures.delete(user.id);
+    }
+
     // Update last login
     const loginTime = new Date();
     await prisma.user.update({
@@ -451,6 +544,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       user: {
         id: user.id,
         email: user.email,
+        emailVerified: !!user.emailVerifiedAt,
         firstName: user.firstName,
         lastName: user.lastName,
         role: user.role,
@@ -536,7 +630,8 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
         registrationStatus: true,
         registrationDate: true,
         approvalDate: true,
-        approvedBy: true
+        approvedBy: true,
+        emailVerifiedAt: true
       }
     });
 
@@ -544,7 +639,8 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json({ user: userData });
+    const { emailVerifiedAt, ...rest } = userData;
+    res.json({ user: { ...rest, emailVerified: !!emailVerifiedAt } });
   } catch (err) {
     res.status(500).json({ error: 'Failed to get user data' });
   }
@@ -1580,6 +1676,13 @@ app.get('/api/applications/mine', authenticateToken, async (req, res) => {
 
 app.post('/api/applications', authenticateToken, async (req, res) => {
   try {
+    // Applications need a confirmed e-mail address (when e-mail is set up, so a link can actually be delivered).
+    if (isEmailConfigured()) {
+      const me = await prisma.user.findUnique({ where: { id: (req as any).user.id }, select: { emailVerifiedAt: true, role: true } });
+      if (me && me.role === 'member' && !me.emailVerifiedAt) {
+        return res.status(403).json({ code: 'EMAIL_NOT_VERIFIED', error: 'Please confirm your email address first. We sent you a link when you signed up.' });
+      }
+    }
     // Validate compliance rules
     const { membershipCategory, membershipTier, firstName, lastName, email, jobTitle, currentEmployer, organization, organizationType, ownership, supervisorName, supervisorEmail } = req.body;
 
@@ -3116,28 +3219,42 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
     if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
     const db = parseDbUrl();
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `misamdb_${ts}.sql`;
+    // With BACKUP_ENCRYPTION_KEY set the dump is compressed and encrypted (AES-256-GCM) while it is written, so a
+    // plain-text copy of the member data never touches the disk. Decrypt with `npm run decrypt-backup`.
+    const passphrase = process.env.BACKUP_ENCRYPTION_KEY || '';
+    if (passphrase && passphrase.length < MIN_PASSPHRASE_LENGTH) {
+      return res.status(400).json({ error: `BACKUP_ENCRYPTION_KEY must be at least ${MIN_PASSPHRASE_LENGTH} characters long.` });
+    }
+    const encrypted = passphrase.length > 0;
+    const filename = encrypted ? `misamdb_${ts}.sql.gz.enc` : `misamdb_${ts}.sql`;
     const filepath = path.join(BACKUP_DIR, filename);
     const configId = await getManualBackupConfigId();
     const started = Date.now();
 
-    await new Promise<void>((resolve, reject) => {
-      const out = fs.createWriteStream(filepath, { mode: 0o600 });
+    try {
       const child = execFile(
         'mysqldump',
-        ['-h', db.host, '-P', db.port, '-u', db.user, '--no-tablespaces', '--single-transaction', db.database],
+        ['-h', db.host, '-P', db.port, '-u', db.user, '--no-tablespaces', '--single-transaction', '--routines', db.database],
         { env: { ...process.env, MYSQL_PWD: db.password }, maxBuffer: 1024 * 1024 * 512 }
       );
-      child.stdout?.pipe(out);
       let errBuf = '';
       child.stderr?.on('data', (d) => { errBuf += d.toString(); });
-      child.on('error', reject);
-      child.on('close', (code) => {
-        out.close();
-        if (code === 0) resolve();
-        else reject(new Error(errBuf || `mysqldump exited ${code}`));
+      const exited = new Promise<void>((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(errBuf || `mysqldump exited ${code}`))));
       });
-    });
+      const out = fs.createWriteStream(filepath, { mode: 0o600 });
+      let enc: ReturnType<typeof createBackupEncryptor> | null = null;
+      if (encrypted) { enc = createBackupEncryptor(passphrase); out.write(enc.header); }
+      const written = enc
+        ? streamPipeline(child.stdout!, zlib.createGzip(), enc.cipher, out)
+        : streamPipeline(child.stdout!, out);
+      await Promise.all([exited, written]);
+      if (enc) fs.appendFileSync(filepath, enc.cipher.getAuthTag());
+    } catch (dumpErr) {
+      fs.promises.unlink(filepath).catch(() => {});
+      throw dumpErr;
+    }
 
     const stat = fs.statSync(filepath);
     const durationSec = Math.round((Date.now() - started) / 1000);
@@ -3146,7 +3263,7 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
         id: uuidv4(), configId, configName: 'Manual Backups', type: 'full',
         status: 'completed', size: stat.size, sizeFormatted: humanSize(stat.size),
         duration: durationSec, completedAt: new Date(), storageLocation: filepath,
-        compressed: false, encrypted: false, createdBy: admin?.id || 'admin',
+        compressed: encrypted, encrypted, createdBy: admin?.id || 'admin',
       },
     });
 
@@ -3161,13 +3278,13 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
       action: 'backup.run', category: 'system',
       userId: admin?.id || 'system', userName: 'Administrator',
       userEmail: admin?.email || '', userRole: 'admin',
-      description: `Database backup created (${humanSize(stat.size)})`,
+      description: `Database backup created (${humanSize(stat.size)}${encrypted ? ', encrypted' : ', NOT encrypted'})`,
       ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
     });
 
     res.json(record);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    res.status(500).json({ error: publicError(err) });
   }
 });
 
@@ -3231,364 +3348,9 @@ app.put('/api/backup/reminder', requireAdmin, async (req, res) => {
   }
 });
 
-app.get('/api/backup/configs', requireAdmin, async (_req, res) => {
-  try {
-    await ensureBackupDefaults();
-    const configs = await prisma.backupconfig.findMany({
-      orderBy: { createdAt: 'desc' }
-    });
-    res.json(configs);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.post('/api/backup/configs', requireAdmin, async (req, res) => {
-  try {
-    const {
-      name,
-      type,
-      frequency,
-      retentionDays,
-      enabled,
-      storageLocation,
-      compressionEnabled,
-      encryptionEnabled
-    } = req.body as Partial<{
-      name: string;
-      type: string;
-      frequency: string;
-      retentionDays: number;
-      enabled: boolean;
-      storageLocation: string;
-      compressionEnabled: boolean;
-      encryptionEnabled: boolean;
-    }>;
-
-    if (!name || !type || !frequency || !retentionDays || !storageLocation) {
-      return res.status(400).json({ error: 'name, type, frequency, retentionDays and storageLocation are required' });
-    }
-
-    const config = await prisma.backupconfig.create({
-      data: {
-        id: uuidv4(),
-        name,
-        type: String(type).toLowerCase(),
-        frequency: String(frequency).toLowerCase(),
-        retentionDays: Number(retentionDays),
-        enabled: enabled ?? true,
-        storageLocation,
-        compressionEnabled: compressionEnabled ?? true,
-        encryptionEnabled: encryptionEnabled ?? true,
-        nextRun: computeNextRun(String(frequency))
-      }
-    });
-    res.json(config);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.patch('/api/backup/configs/:id', requireAdmin, async (req, res) => {
-  try {
-    const existing = await prisma.backupconfig.findUnique({
-      where: { id: req.params.id }
-    });
-    if (!existing) return res.status(404).json({ error: 'Backup configuration not found' });
-
-    const updates = req.body as Partial<{
-      name: string;
-      type: string;
-      frequency: string;
-      retentionDays: number;
-      enabled: boolean;
-      storageLocation: string;
-      compressionEnabled: boolean;
-      encryptionEnabled: boolean;
-      lastRun: string | null;
-      nextRun: string | null;
-    }>;
-
-    const updated = await prisma.backupconfig.update({
-      where: { id: req.params.id },
-      data: {
-        ...(updates.name !== undefined ? { name: updates.name } : {}),
-        ...(updates.type !== undefined ? { type: String(updates.type).toLowerCase() } : {}),
-        ...(updates.frequency !== undefined ? { frequency: String(updates.frequency).toLowerCase() } : {}),
-        ...(updates.retentionDays !== undefined ? { retentionDays: Number(updates.retentionDays) } : {}),
-        ...(updates.enabled !== undefined ? { enabled: Boolean(updates.enabled) } : {}),
-        ...(updates.storageLocation !== undefined ? { storageLocation: updates.storageLocation } : {}),
-        ...(updates.compressionEnabled !== undefined ? { compressionEnabled: Boolean(updates.compressionEnabled) } : {}),
-        ...(updates.encryptionEnabled !== undefined ? { encryptionEnabled: Boolean(updates.encryptionEnabled) } : {}),
-        ...(updates.lastRun !== undefined ? { lastRun: updates.lastRun ? new Date(updates.lastRun) : null } : {}),
-        ...(updates.nextRun !== undefined ? { nextRun: updates.nextRun ? new Date(updates.nextRun) : null } : {})
-      }
-    });
-    res.json(updated);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.delete('/api/backup/configs/:id', requireAdmin, async (req, res) => {
-  try {
-    const backupCount = await prisma.backup.count({ where: { configId: req.params.id } });
-    if (backupCount > 0) {
-      return res.status(400).json({ error: 'Cannot delete configuration with existing backups' });
-    }
-
-    await prisma.backupconfig.delete({ where: { id: req.params.id } });
-    res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.get('/api/backup/backups', requireAdmin, async (req, res) => {
-  try {
-    await ensureBackupDefaults();
-    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
-    const backups = await prisma.backup.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: limit
-    });
-    res.json(backups);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.post('/api/backup/backups', requireAdmin, async (req, res) => {
-  try {
-    await ensureBackupDefaults();
-    const { configId, type } = req.body as { configId?: string; type?: string };
-    if (!configId || !type) {
-      return res.status(400).json({ error: 'configId and type are required' });
-    }
-
-    const config = await prisma.backupconfig.findUnique({ where: { id: configId } });
-    if (!config) return res.status(404).json({ error: 'Backup configuration not found' });
-
-    const normalizedType = String(type).toLowerCase();
-    const size = normalizedType === 'full' ? 1024 * 1024 * 500 : 1024 * 1024 * 50;
-    const duration = normalizedType === 'full' ? 1800 : 300;
-    const completedAt = new Date();
-
-    const backup = await prisma.backup.create({
-      data: {
-        id: uuidv4(),
-        configId: config.id,
-        configName: config.name,
-        type: normalizedType,
-        status: 'completed',
-        size,
-        sizeFormatted: formatFileSize(size),
-        duration,
-        storageLocation: config.storageLocation,
-        compressed: config.compressionEnabled,
-        encrypted: config.encryptionEnabled,
-        createdBy: 'system',
-        completedAt
-      }
-    });
-
-    await prisma.restorepoint.create({
-      data: {
-        id: uuidv4(),
-        backupId: backup.id,
-        name: `${config.name} - ${completedAt.toLocaleString()}`,
-        createdAt: completedAt,
-        size: backup.size,
-        sizeFormatted: backup.sizeFormatted,
-        type: backup.type,
-        status: 'available'
-      }
-    });
-
-    await prisma.backupconfig.update({
-      where: { id: config.id },
-      data: {
-        lastRun: completedAt,
-        nextRun: computeNextRun(config.frequency, completedAt)
-      }
-    });
-
-    res.json(backup);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.post('/api/backup/backups/:id/cancel', requireAdmin, async (req, res) => {
-  try {
-    const backup = await prisma.backup.findUnique({ where: { id: req.params.id } });
-    if (!backup) return res.status(404).json({ error: 'Backup not found' });
-
-    if (backup.status !== 'in_progress') {
-      return res.json({ success: true, backup });
-    }
-
-    const updated = await prisma.backup.update({
-      where: { id: backup.id },
-      data: {
-        status: 'failed',
-        errorMessage: 'Cancelled by user',
-        completedAt: new Date()
-      }
-    });
-    res.json({ success: true, backup: updated });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.get('/api/backup/backups/:id/download', requireAdmin, async (req, res) => {
-  try {
-    const backup = await prisma.backup.findUnique({ where: { id: req.params.id } });
-    if (!backup) return res.status(404).json({ error: 'Backup not found' });
-    if (backup.status !== 'completed') {
-      return res.status(400).json({ error: 'Backup is not completed yet' });
-    }
-
-    res.json({
-      backupId: backup.id,
-      createdAt: backup.createdAt,
-      completedAt: backup.completedAt,
-      configName: backup.configName,
-      type: backup.type,
-      size: backup.sizeFormatted,
-      storageLocation: backup.storageLocation
-    });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.get('/api/backup/restore-points', requireAdmin, async (_req, res) => {
-  try {
-    const points = await prisma.restorepoint.findMany({
-      orderBy: { createdAt: 'desc' }
-    });
-    res.json(points);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.post('/api/backup/restore/:restorePointId', requireAdmin, async (req, res) => {
-  try {
-    const point = await prisma.restorepoint.findUnique({
-      where: { id: req.params.restorePointId }
-    });
-    if (!point) return res.status(404).json({ error: 'Restore point not found' });
-    if (point.status !== 'available') {
-      return res.status(400).json({ error: 'Restore point is not available' });
-    }
-
-    const sourceBackup = await prisma.backup.findUnique({ where: { id: point.backupId } });
-    if (!sourceBackup || sourceBackup.status !== 'completed') {
-      return res.status(400).json({ error: 'Source backup is not restorable' });
-    }
-
-    // Restoring overwrites the live database, so it is deliberately NOT done from the web app. This route used
-    // to answer "success" without restoring anything, which could give a false sense of safety.
-    return res.status(501).json({ error: 'Restore is done manually on the server (see deploy/SETUP_VPS.md, "Restore").' });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.get('/api/backup/dr-plans', requireAdmin, async (_req, res) => {
-  try {
-    await ensureBackupDefaults();
-    const plans = await prisma.disasterrecoveryplan.findMany({
-      orderBy: { createdAt: 'desc' }
-    });
-    res.json(plans);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.patch('/api/backup/dr-plans/:id', requireAdmin, async (req, res) => {
-  try {
-    const existing = await prisma.disasterrecoveryplan.findUnique({ where: { id: req.params.id } });
-    if (!existing) return res.status(404).json({ error: 'Disaster recovery plan not found' });
-
-    const updates = req.body as Partial<{
-      name: string;
-      description: string;
-      rto: number;
-      rpo: number;
-      enabled: boolean;
-      lastTested: string | null;
-      nextTest: string | null;
-      testStatus: string;
-    }>;
-
-    const updated = await prisma.disasterrecoveryplan.update({
-      where: { id: req.params.id },
-      data: {
-        ...(updates.name !== undefined ? { name: updates.name } : {}),
-        ...(updates.description !== undefined ? { description: updates.description } : {}),
-        ...(updates.rto !== undefined ? { rto: Number(updates.rto) } : {}),
-        ...(updates.rpo !== undefined ? { rpo: Number(updates.rpo) } : {}),
-        ...(updates.enabled !== undefined ? { enabled: Boolean(updates.enabled) } : {}),
-        ...(updates.lastTested !== undefined ? { lastTested: updates.lastTested ? new Date(updates.lastTested) : null } : {}),
-        ...(updates.nextTest !== undefined ? { nextTest: updates.nextTest ? new Date(updates.nextTest) : null } : {}),
-        ...(updates.testStatus !== undefined ? { testStatus: String(updates.testStatus) } : {})
-      }
-    });
-    res.json(updated);
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.post('/api/backup/dr-plans/:id/test', requireAdmin, async (req, res) => {
-  try {
-    const plan = await prisma.disasterrecoveryplan.findUnique({ where: { id: req.params.id } });
-    if (!plan) return res.status(404).json({ error: 'Disaster recovery plan not found' });
-
-    const now = new Date();
-    const updated = await prisma.disasterrecoveryplan.update({
-      where: { id: plan.id },
-      data: {
-        lastTested: now,
-        nextTest: computeNextRun('monthly', now),
-        testStatus: 'passed'
-      }
-    });
-    res.json({ success: true, plan: updated });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
-
-app.get('/api/backup/health', requireAdmin, async (_req, res) => {
-  try {
-    const backups = await prisma.backup.findMany({
-      orderBy: { createdAt: 'desc' }
-    });
-    const successfulBackups = backups.filter((backup) => backup.status === 'completed');
-    const failedBackups = backups.filter((backup) => backup.status === 'failed');
-    const totalSize = successfulBackups.reduce((sum, backup) => sum + backup.size, 0);
-
-    res.json({
-      totalBackups: backups.length,
-      successfulBackups: successfulBackups.length,
-      failedBackups: failedBackups.length,
-      lastBackup: successfulBackups[0]?.completedAt || null,
-      averageBackupSize:
-        successfulBackups.length > 0
-          ? formatFileSize(totalSize / successfulBackups.length)
-          : '0 Bytes',
-      totalStorageUsed: totalSize > 0 ? formatFileSize(totalSize) : '0 Bytes'
-    });
-  } catch (err) {
-    res.status(500).json({ error: publicError(err) });
-  }
-});
+// The old placeholder backup routes (backup configs, restore points, disaster-recovery plans) were removed: they
+// returned stored rows and never ran a real backup or restore. Real backups are /run, /list, /download-file/:id above;
+// restoring is done by hand from the dump (see docs/DEPLOYMENT.md).
 
 // Announcements API
 
@@ -3673,6 +3435,138 @@ app.put('/api/config/certificate', requireAdmin, async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }
+});
+
+// ─── Your data: self-service export and deletion ─────────────────────────────────────────────────────
+// Members can download everything held about them and can delete their account. Deleting removes the personal details
+// and the uploaded documents; payment and subscription rows are kept (without personal details) because MISA must keep
+// financial records. Admin accounts cannot be deleted here.
+const PERSONAL_EXPORT_HIDDEN = ['password', 'resetToken', 'resetTokenExpiry', 'tokenValidAfter', 'lastReminderAt'];
+
+app.get('/api/me/export', authenticateToken, async (req, res) => {
+  try {
+    const id = (req as any).user.id as string;
+    const u = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        applications: true,
+        documents: true,
+        subscriptions: true,
+        payments: true,
+        announcementsReceived: { include: { announcement: { select: { title: true, content: true, createdAt: true } } } },
+        auditLogs: { select: { action: true, description: true, timestamp: true, ipAddress: true }, orderBy: { timestamp: 'desc' }, take: 500 },
+      },
+    });
+    if (!u) return res.status(404).json({ error: 'Account not found' });
+    const profile: Record<string, unknown> = { ...u };
+    for (const k of PERSONAL_EXPORT_HIDDEN) delete profile[k];
+    await logAction({ action: 'account.exported', category: 'user', userId: id, userName: `${u.firstName} ${u.lastName}`, userEmail: u.email, userRole: u.role, description: 'Member downloaded a copy of their data', ipAddress: req.ip, userAgent: req.get('user-agent') || undefined });
+    res.setHeader('Content-Disposition', `attachment; filename="misa-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ exportedAt: new Date().toISOString(), notice: 'This file holds the personal data MISA Zambia stores about you. Uploaded document files are not included; they can be requested from MISA.', data: profile });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+app.delete('/api/me', authenticateToken, loginLimiter, async (req, res) => {
+  try {
+    const id = (req as any).user.id as string;
+    const password = String(req.body?.password ?? '');
+    const u = await prisma.user.findUnique({ where: { id }, include: { documents: { select: { fileName: true } }, applications: { select: { id: true } } } });
+    if (!u) return res.status(404).json({ error: 'Account not found' });
+    if (u.role === 'admin') return res.status(403).json({ error: 'Admin accounts cannot be deleted here. Ask another admin.' });
+    if (!u.password || !(await bcrypt.compare(password, u.password))) return res.status(400).json({ error: 'Your password is not correct.' });
+
+    const name = `${u.firstName} ${u.lastName}`.trim() || 'Member';
+    const appIds = u.applications.map((a) => a.id);
+    const files = u.documents.map((d) => d.fileName).filter(Boolean) as string[];
+    const now = new Date();
+    await prisma.$transaction([
+      prisma.document.deleteMany({ where: { OR: [{ userId: id }, ...(appIds.length ? [{ applicationId: { in: appIds } }] : [])] } }),
+      prisma.registrationapplication.deleteMany({ where: { userId: id } }),
+      prisma.announcementrecipient.deleteMany({ where: { userId: id } }),
+      prisma.auditlog.updateMany({ where: { userId: id }, data: { userName: 'Deleted member', userEmail: 'deleted' } }),
+      prisma.user.update({
+        where: { id },
+        data: {
+          email: `deleted-${id}@deleted.invalid`, password: null, firstName: 'Deleted', lastName: 'Member',
+          membershipStatus: 'inactive', registrationStatus: 'deleted', tokenValidAfter: now,
+          resetToken: null, resetTokenExpiry: null, avatar: null, phone: null, address: null, city: null, province: null, district: null,
+          country: null, postalCode: null, dateOfBirth: null, organization: null, jobTitle: null, bio: null, rejectionReason: null,
+          preferredCommunication: null, consentDataProcessing: null, consentCommunication: null, paymentMethod: null, paymentReference: null,
+          reviewerName: null, previousMemberNumber: null, gender: null, nrcNumber: null, professionalQualifications: null, currentEmployer: null,
+          employerAddress: null, dutyStation: null, areasOfSpecialization: null, supervisorName: null, supervisorPosition: null, supervisorPhone: null,
+          supervisorLandline: null, supervisorEmail: null, employmentStatus: null, emergencyContactName: null, emergencyContactPhone: null,
+          dateOfEstablishment: null, location: null, areaOfCoverage: null, languagesUsed: null, ownership: null, organizationType: null,
+          postalAddress: null, landline: null, fax: null, contactPerson: null, contactPersonPosition: null, registrationNumber: null, website: null,
+          socialMediaHandles: null, secondaryContactName: null, secondaryContactPhone: null, secondaryContactEmail: null, mediaPlatformType: null, numberOfStaff: null,
+        },
+      }),
+    ]);
+    for (const f of files) fs.promises.unlink(path.join(uploadsDir, path.basename(f))).catch(() => {});
+    await logAction({ action: 'account.deleted', category: 'user', userId: id, userName: 'Deleted member', userEmail: 'deleted', userRole: u.role, description: 'Member deleted their own account', ipAddress: req.ip, userAgent: req.get('user-agent') || undefined });
+    const mail = accountDeletedEmail(name);
+    sendEmail(u.email, mail.subject, mail.html).catch(() => {});
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// ─── Admin two-factor sign-in: set up, turn on, turn off ─────────────────────────────────────────────
+app.get('/api/auth/2fa/status', requireAdmin, async (req, res) => {
+  try {
+    const u = await prisma.user.findUnique({ where: { id: (req as any).user.id }, select: { totpEnabled: true, totpRecoveryCodes: true } });
+    let remaining = 0;
+    try { remaining = u?.totpRecoveryCodes ? (JSON.parse(u.totpRecoveryCodes) as string[]).length : 0; } catch { /* ignore */ }
+    res.json({ enabled: !!u?.totpEnabled, recoveryCodesLeft: u?.totpEnabled ? remaining : 0 });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+// Step 1: create a secret (not active yet) and return it for the authenticator app.
+app.post('/api/auth/2fa/setup', requireAdmin, async (req, res) => {
+  try {
+    const id = (req as any).user.id as string;
+    const u = await prisma.user.findUnique({ where: { id } });
+    if (!u) return res.status(404).json({ error: 'Account not found' });
+    if (u.totpEnabled) return res.status(400).json({ error: 'Two-factor sign-in is already on. Turn it off first to set it up again.' });
+    const secret = generateTotpSecret();
+    await prisma.user.update({ where: { id }, data: { totpSecret: encryptSecret(secret, TOTP_KEY), totpEnabled: false, totpRecoveryCodes: null } });
+    res.json({ secret, otpauthUri: otpauthUri('MISA Zambia', u.email, secret) });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+// Step 2: prove the app works by entering a code; only then is it switched on. Recovery codes are shown once.
+app.post('/api/auth/2fa/enable', requireAdmin, loginLimiter, async (req, res) => {
+  try {
+    const id = (req as any).user.id as string;
+    const u = await prisma.user.findUnique({ where: { id } });
+    if (!u || !u.totpSecret) return res.status(400).json({ error: 'Start the set-up first.' });
+    if (u.totpEnabled) return res.status(400).json({ error: 'Two-factor sign-in is already on.' });
+    if (!verifyTotp(decryptSecret(u.totpSecret, TOTP_KEY), String(req.body?.code ?? ''))) {
+      return res.status(400).json({ error: 'That code is not correct. Check your phone clock is automatic and try the newest code.' });
+    }
+    const codes = generateRecoveryCodes(8);
+    await prisma.user.update({ where: { id }, data: { totpEnabled: true, totpRecoveryCodes: JSON.stringify(codes.hashes) } });
+    await logAction({ action: 'auth.2fa.enabled', category: 'auth', userId: id, userName: `${u.firstName} ${u.lastName}`, userEmail: u.email, userRole: u.role, description: 'Two-factor sign-in turned on', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info' });
+    res.json({ recoveryCodes: codes.plain });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+app.post('/api/auth/2fa/disable', requireAdmin, loginLimiter, async (req, res) => {
+  try {
+    const id = (req as any).user.id as string;
+    const u = await prisma.user.findUnique({ where: { id } });
+    if (!u || !u.totpEnabled || !u.totpSecret) return res.status(400).json({ error: 'Two-factor sign-in is not on.' });
+    const passwordOk = !!u.password && (await bcrypt.compare(String(req.body?.password ?? ''), u.password));
+    let codeOk = false;
+    try { codeOk = verifyTotp(decryptSecret(u.totpSecret, TOTP_KEY), String(req.body?.code ?? '')); } catch { /* unreadable secret */ }
+    if (!passwordOk || !codeOk) return res.status(400).json({ error: 'Your password or code is not correct.' });
+    await prisma.user.update({ where: { id }, data: { totpEnabled: false, totpSecret: null, totpRecoveryCodes: null } });
+    await logAction({ action: 'auth.2fa.disabled', category: 'auth', userId: id, userName: `${u.firstName} ${u.lastName}`, userEmail: u.email, userRole: u.role, description: 'Two-factor sign-in turned off', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'warning' });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
 });
 
 // Liveness check for uptime monitors and the load balancer. Public on purpose: it returns no data, only whether the API
@@ -3827,41 +3721,34 @@ app.post('/api/announcements', requireAdmin, async (req, res) => {
       }
     });
 
-    // Email the targeted audience (non-blocking; skipped if SMTP not configured).
+    // Email the targeted audience. Only people who ticked "I agree to receive communications" are e-mailed;
+    // everyone targeted still sees the announcement inside the dashboard. Sending is non-blocking and is skipped
+    // when SMTP is not configured.
+    let emailed = 0;
+    let skippedNoConsent = 0;
     try {
-      let audience: Array<{ email: string; firstName: string; lastName: string }> = [];
-      if (target === 'custom' && Array.isArray(recipientIds) && recipientIds.length) {
-        audience = await prisma.user.findMany({
-          where: { id: { in: recipientIds } },
-          select: { email: true, firstName: true, lastName: true },
-        });
-      } else if (target === 'all') {
-        audience = await prisma.user.findMany({
-          where: { membershipStatus: 'active', role: 'member' },
-          select: { email: true, firstName: true, lastName: true },
-        });
-      } else if (target === 'student') {
-        audience = await prisma.user.findMany({
-          where: { membershipStatus: 'active', role: 'member', membershipTier: 'student' },
-          select: { email: true, firstName: true, lastName: true },
-        });
-      } else if (target === 'individual' || target === 'institutional') {
-        audience = await prisma.user.findMany({
-          where: { membershipStatus: 'active', role: 'member', membershipCategory: target },
-          select: { email: true, firstName: true, lastName: true },
-        });
-      }
+      const select = { email: true, firstName: true, lastName: true, consentCommunication: true, applications: { select: { consentCommunication: true } } } as const;
+      let where: any = null;
+      if (target === 'custom' && Array.isArray(recipientIds) && recipientIds.length) where = { id: { in: recipientIds } };
+      else if (target === 'all') where = { membershipStatus: 'active', role: 'member' };
+      else if (target === 'student') where = { membershipStatus: 'active', role: 'member', membershipTier: 'student' };
+      else if (target === 'individual' || target === 'institutional') where = { membershipStatus: 'active', role: 'member', membershipCategory: target };
+      const audience = where ? await prisma.user.findMany({ where, select }) : [];
       for (const m of audience) {
+        // Consent is stored on the profile and on each application the member submitted; either one counts.
+        const consented = m.consentCommunication === true || m.applications.some((a) => a.consentCommunication === true);
+        if (!consented) { skippedNoConsent++; continue; }
         if (m.email) {
           const e = announcementEmail(`${m.firstName} ${m.lastName}`, title, content);
           sendEmail(m.email, e.subject, e.html).catch(() => {});
+          emailed++;
         }
       }
     } catch (mailErr) {
       console.error('[announcement] email dispatch error (non-blocking):', mailErr);
     }
 
-    res.json(newAnnouncement);
+    res.json({ ...newAnnouncement, emailed, skippedNoConsent });
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }

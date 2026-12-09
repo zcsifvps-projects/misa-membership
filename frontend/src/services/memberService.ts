@@ -1010,7 +1010,7 @@ class MemberService {
     target: Announcement['target']; 
     senderId: string;
     recipientIds?: string[];
-  }): Promise<Announcement> {
+  }): Promise<Announcement & { emailed?: number; skippedNoConsent?: number }> {
     return fetchJson(`${API_BASE}/announcements`, {
       method: 'POST',
       body: JSON.stringify(data),

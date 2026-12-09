@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePageMeta } from '@/hooks/usePageMeta';
+import { EmailVerificationBanner } from '@/components/EmailVerificationBanner';
 import { memberService } from '@/services/memberService';
 import { ZAMBIA_PROVINCES, districtsFor } from '@/constants/zambia';
 import { Button } from '@/components/ui/button';
@@ -593,6 +594,8 @@ const RegistrationWizard = () => {
         </div>
 
         {stepper}
+
+        <EmailVerificationBanner />
 
         {user && status === 'requires_info' && (
           <Alert className="mb-4 border-amber-300 bg-amber-50">

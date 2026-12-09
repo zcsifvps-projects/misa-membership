@@ -13,7 +13,7 @@ const exists = (p) => fs.existsSync(path.join(root, p));
 const org = JSON.parse(rd('src/content/organisation.json'));
 const content = JSON.parse(rd('src/content/membership.json'));
 const SITE = org.siteUrl;
-const SPA_ROUTES = new Set(['/', '/register', '/login', '/reset-password', '/dashboard']);
+const SPA_ROUTES = new Set(['/', '/register', '/login', '/reset-password', '/verify-email', '/dashboard']);
 const problems = [];
 const fail = (where, msg) => problems.push(`${where}: ${msg}`);
 
@@ -26,7 +26,7 @@ const robots = rd('public/robots.txt');
 if (!new RegExp(`^Sitemap:\\s*${SITE}/sitemap\\.xml\\s*$`, 'm').test(robots)) fail('robots.txt', 'missing Sitemap line');
 const starGroup = robots.split(/\n\s*\n/).find((g) => /User-agent:\s*\*/.test(g)) || '';
 if (/^Disallow:\s*\/\s*$/m.test(starGroup)) fail('robots.txt', 'blocks the whole site for everyone');
-for (const p of ['/login', '/reset-password', '/dashboard']) {
+for (const p of ['/login', '/reset-password', '/verify-email', '/dashboard']) {
   if (new RegExp(`^Disallow:\\s*${p}`, 'm').test(starGroup)) fail('robots.txt', `blocks ${p}; noindex could never be read (use noindex, not Disallow)`);
 }
 for (const bot of ['GPTBot', 'ClaudeBot', 'OAI-SearchBot', 'Claude-SearchBot', 'PerplexityBot']) {
@@ -42,7 +42,7 @@ const fileFor = (p) => (p === '/' ? 'index.html' : p.endsWith('/') ? `public${p}
 for (const u of locs) {
   if (!u.startsWith(SITE + '/')) fail('sitemap.xml', `${u} is not on ${SITE}`);
   const p = pathFor(u);
-  if (SPA_ROUTES.has(p) && p !== '/') { if (['/login', '/reset-password', '/dashboard'].includes(p)) fail('sitemap.xml', `lists private page ${p}`); continue; }
+  if (SPA_ROUTES.has(p) && p !== '/') { if (['/login', '/reset-password', '/verify-email', '/dashboard'].includes(p)) fail('sitemap.xml', `lists private page ${p}`); continue; }
   const f = fileFor(p);
   if (!f || !exists(f)) fail('sitemap.xml', `${u} has no page behind it`);
 }
@@ -96,7 +96,7 @@ if (new Set(content.faqs.map((f) => f.q)).size !== content.faqs.length) fail('me
 
 // 6. private screens must say noindex; stray public route must be gone
 const app = rd('src/App.tsx');
-for (const [file, route] of [['src/pages/Login.tsx', '/login'], ['src/pages/ResetPassword.tsx', '/reset-password'], ['src/pages/Dashboard.tsx', '/dashboard'], ['src/pages/NotFound.tsx', 'not found']]) {
+for (const [file, route] of [['src/pages/Login.tsx', '/login'], ['src/pages/ResetPassword.tsx', '/reset-password'], ['src/pages/VerifyEmail.tsx', '/verify-email'], ['src/pages/Dashboard.tsx', '/dashboard'], ['src/pages/NotFound.tsx', 'not found']]) {
   if (!/usePageMeta\(\{[\s\S]*?noindex: true/.test(rd(file))) fail(file, `${route} is not marked noindex`);
 }
 if (!/usePageMeta\(\{[\s\S]*?path: '\/register'/.test(rd('src/pages/RegistrationWizard.tsx'))) fail('src/pages/RegistrationWizard.tsx', 'no page metadata');

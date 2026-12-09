@@ -15,7 +15,10 @@
     "db:push": "prisma db push",
     "seed:admins": "ts-node src/seedAdmins.ts",
     "seed:cert": "ts-node src/seedCertConfig.ts",
-    "set-admin-password": "ts-node src/setAdminPassword.ts"
+    "set-admin-password": "ts-node src/setAdminPassword.ts",
+    "decrypt-backup": "ts-node src/decryptBackup.ts",
+    "test:unit": "node --require ts-node/register --test tests/totp.test.ts",
+    "reset-2fa": "ts-node src/resetTwoFactor.ts"
   },
   "prisma": {
     "seed": "ts-node src/seed.ts"
@@ -33,15 +36,13 @@
     "express-rate-limit": "^8.5.2",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.1.1",
-    "nodemailer": "^9.0.3",
-    "uuid": "^9.0.1"
+    "nodemailer": "^10.6.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/node": "^20.12.7",
-    "@types/nodemailer": "^8.0.1",
-    "@types/uuid": "^9.0.8",
+    "@types/nodemailer": "^8.0.2",
     "nodemon": "^3.1.0",
     "prisma": "^5.12.1",
     "ts-node": "^10.9.2",
@@ -49,5 +50,8 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "overrides": {
+    "qs": "^6.17.1"
   }
 }

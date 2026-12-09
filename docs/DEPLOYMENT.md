@@ -26,7 +26,7 @@ Never reuse a secret that was ever shown in a chat, a screenshot or a committed 
 
 ## 4. First build and start
     cd frontend && npm install --legacy-peer-deps && npm run build && cd ..
-    cd backend && npm install --legacy-peer-deps && npx prisma generate && npx prisma db push
+    cd backend && npm install --legacy-peer-deps && npx prisma generate && npx prisma db push   # also run after any update that adds columns
     npm run seed:admins && npm run seed:cert && npm run build && cd ..
     pm2 start deploy/ecosystem.config.js && pm2 save && pm2 startup    # run the command it prints
     curl http://127.0.0.1:3002/api/health                              # {"status":"ok"}
@@ -50,12 +50,24 @@ into a scratch database to prove it works.
 - Set `PRIMEPAY_API_KEY` and the callback username/password, then run one real test payment.
 - Send yourself a password-reset email to confirm Brevo delivers.
 - Run `cd backend && npm run test:security` against the LOCAL server (never production) and keep the output.
+- Each admin turns on two-factor sign-in (Dashboard, Settings) and stores the recovery codes safely.
+- Set `BACKUP_ENCRYPTION_KEY` in `backend/.env` and `BACKUP_PASSPHRASE` for the cron job, store both passphrases in a password manager (not on the server), then prove a restore works (see below).
 - Optional: `ADMIN_ALLOWED_IPS` if admins have fixed IP addresses.
 
 ## 8. Updating later
     bash deploy/deploy.sh
 
 ## Restore
+Encrypted app backup (`.sql.gz.enc`):
+
+    cd backend && BACKUP_ENCRYPTION_KEY='passphrase' npm run decrypt-backup -- /path/misamdb_X.sql.gz.enc > restored.sql && mysql -u misa -p misadb < restored.sql
+
+Encrypted nightly backup (`.enc`):
+
+    BACKUP_PASSPHRASE='passphrase' openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_PASSPHRASE -in db_X.sql.gz.enc | gunzip | mysql -u misa -p misadb
+
+Unencrypted:
+
     gunzip -c /var/backups/misa/db_YYYYMMDD_HHMMSS.sql.gz | mysql -u misa -p misadb
     tar -xzf /var/backups/misa/uploads_YYYYMMDD_HHMMSS.tar.gz -C /var/www/misa-membership
     pm2 restart misa-server

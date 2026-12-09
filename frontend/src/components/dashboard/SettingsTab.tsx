@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Loader2, Save, PenLine } from 'lucide-react';
 import { toast } from 'sonner';
+import { TwoFactorCard } from '@/components/dashboard/TwoFactorCard';
 
 interface CertConfig {
   signatory1Name: string;
@@ -96,8 +97,8 @@ export const SettingsTab = () => {
   return (
     <div className="space-y-6 min-w-0 max-w-3xl">
       <div>
-        <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Certificate Settings</h2>
-        <p className="text-gray-600 mt-1">Manage the signatories shown on membership certificates.</p>
+        <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Settings</h2>
+        <p className="text-gray-600 mt-1">Certificate signatories and your account security.</p>
       </div>
       <Card>
         <CardHeader>
@@ -119,6 +120,7 @@ export const SettingsTab = () => {
           </div>
         </CardContent>
       </Card>
+      <TwoFactorCard />
     </div>
   );
 };

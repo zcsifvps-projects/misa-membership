@@ -41,12 +41,17 @@ import { MemberStats, User, MembershipStatus, MembershipTier, MembershipCategory
 import { AddMemberDialog } from './AddMemberDialog';
 import { MemberList } from './MemberList';
 
-export const MemberManagement = () => {
+interface MemberManagementProps {
+  /** Status filter the directory opens with, e.g. 'active' when arriving from the Active Members card. */
+  initialStatus?: string;
+}
+
+export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProps) => {
   const [members, setMembers] = useState<User[]>([]);
   const [stats, setStats] = useState<MemberStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [tierFilter, setTierFilter] = useState<string>('all');
   const [tierOptions, setTierOptions] = useState<Array<{ tier: string; name: string }>>([]);
   const [provinceFilter, setProvinceFilter] = useState<string>('all');
@@ -229,7 +234,7 @@ export const MemberManagement = () => {
   };
 
   const filteredMembers = members.filter(member =>
-    (statusFilter === 'all' || member.membershipStatus === statusFilter) &&
+    (statusFilter === 'all' || (member.membershipStatus || '').trim().toLowerCase() === statusFilter) &&
     (tierFilter === 'all' || member.membershipTier === tierFilter) &&
     (provinceFilter === 'all' || member.province === provinceFilter) &&
     (districtFilter === 'all' || member.district === districtFilter) &&

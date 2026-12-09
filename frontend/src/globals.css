@@ -157,3 +157,43 @@ section[id] { scroll-margin-top: 6rem; }
   .sb-collapsed nav button > svg:first-child,
   .sb-collapsed .sb-foot button > svg:first-child { margin-right: 0; }
 }
+
+/* ─── Dashboard theme: navy-and-neutral palette ──────────────────────────────────────────────────
+   Applied by Dashboard.tsx to <html> while the dashboard is open (so dialogs and menus rendered in a
+   portal match too). Only the colour tokens change; the font, spacing and components stay as they are. */
+.dashboard-theme {
+  --background: 216 33% 97%;            /* #F5F7FA page */
+  --foreground: 217 34% 14%;            /* #17212F primary text */
+  --card: 0 0% 100%;
+  --card-foreground: 217 34% 14%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 217 34% 14%;
+  --primary: 210 64% 25%;               /* #173F68 primary actions */
+  --primary-foreground: 0 0% 100%;
+  --secondary: 214 32% 94%;
+  --secondary-foreground: 210 64% 25%;
+  --muted: 214 32% 94%;
+  --muted-foreground: 215 16% 47%;      /* #64748B secondary text */
+  --accent: 214 32% 94%;
+  --accent-foreground: 210 64% 25%;
+  --border: 214 32% 91%;                /* #E2E8F0 */
+  --input: 214 32% 91%;
+  --ring: 208 60% 35%;                  /* #245B8F focus ring */
+}
+
+/* Sidebar footer: avatar | name + role | Logout in one row; in the collapsed desktop rail the
+   avatar stacks above the Logout icon. The mobile drawer always uses the row layout. */
+@media (min-width: 1024px) {
+  .sb-collapsed .sb-user { flex-direction: column; align-items: center; gap: 0.5rem; }
+  .sb-collapsed .sb-user-text,
+  .sb-collapsed .sb-logout-label { display: none; }
+  .sb-collapsed .sb-user .sb-logout { padding-left: 0; padding-right: 0; width: 2.5rem; }
+}
+
+/* Content that replaces a loading skeleton eases in: short, ease-out, staggered by the caller (max 40ms apart).
+   Reduced motion keeps the fade and drops the movement. */
+@keyframes rise-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.rise-in { animation: rise-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  @keyframes rise-in { from { opacity: 0; } to { opacity: 1; } }
+}

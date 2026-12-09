@@ -1,9 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePageMeta } from '@/hooks/usePageMeta';
-import { Announcement, Document, MemberStats, MembershipStatus, MembershipTier, Payment, Subscription } from '@/types';
-import { Navigate } from 'react-router-dom';
-import { Badge } from '@/components/ui/badge';
+import { Announcement, Document, MemberStats, Payment, Subscription } from '@/types';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { BackupManager } from '@/components/dashboard/BackupManager';
 import { AuditLogViewer } from '@/components/AuditLogViewer';
 import { RegistrationApproval } from '@/components/RegistrationApproval';
@@ -23,36 +22,47 @@ import { AnnouncementsTab } from '@/components/dashboard/AnnouncementsTab';
 import { SettingsTab } from '@/components/dashboard/SettingsTab';
 import { toast } from 'sonner';
 import { Megaphone as MegaphoneIcon, Menu } from 'lucide-react';
-const getStatusBadge = (status: MembershipStatus) => {
-  const variants = {
-    active: 'bg-green-100 text-green-800 hover:bg-green-100',
-    pending: 'bg-yellow-100 text-yellow-800 hover:bg-yellow-100',
-    inactive: 'bg-gray-100 text-gray-800 hover:bg-gray-100',
-    suspended: 'bg-red-100 text-red-800 hover:bg-red-100',
-    expired: 'bg-orange-100 text-orange-800 hover:bg-orange-100',
-  };
-  return <Badge className={variants[status]}>{status}</Badge>;
-};
-
-const getTierBadge = (tier: MembershipTier) => {
-  const variants = {
-    bronze: 'bg-orange-100 text-orange-800 hover:bg-orange-100',
-    silver: 'bg-gray-100 text-gray-800 hover:bg-gray-100',
-    gold: 'bg-yellow-100 text-yellow-800 hover:bg-yellow-100',
-    student: 'bg-blue-100 text-blue-800 hover:bg-blue-100',
-    institution: 'bg-indigo-100 text-indigo-800 hover:bg-indigo-100',
-  };
-  return <Badge className={variants[tier]}>{tier}</Badge>;
-};
+// Tabs that KPI cards and other links can open through /dashboard?tab=...
+const LINKABLE_TABS = new Set(['overview', 'members', 'approvals', 'payments', 'analytics', 'announcements', 'subscription', 'profile', 'notifications']);
 
 const Dashboard = () => {
   usePageMeta({ title: 'Dashboard | MISA Zambia Membership Platform', path: '/dashboard', noindex: true });
   const { user, logout, hasRole, hasPermission } = useAuth();
-  const [activeTab, setActiveTab] = useState('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = new URLSearchParams(window.location.search).get('tab') || '';
+    return LINKABLE_TABS.has(t) ? t : 'overview';
+  });
+  // Status the Member Directory opens with ('all' or 'active'); the nonce remounts it so a KPI click always re-applies it.
+  const [directoryNav, setDirectoryNav] = useState(() => {
+    const st = new URLSearchParams(window.location.search).get('status');
+    return { status: st === 'active' ? 'active' : 'all', nonce: 0 };
+  });
+  // Normal navigation (sidebar, buttons) opens the directory unfiltered.
+  const goTab = useCallback((tab: string) => {
+    setDirectoryNav((d) => (d.status === 'all' ? d : { status: 'all', nonce: d.nonce + 1 }));
+    setActiveTab(tab);
+  }, []);
+  // Links such as the KPI cards arrive as /dashboard?tab=members&status=active. Apply once, then tidy the address bar.
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (!tab) return;
+    if (LINKABLE_TABS.has(tab)) {
+      setDirectoryNav((d) => ({ status: searchParams.get('status') === 'active' ? 'active' : 'all', nonce: d.nonce + 1 }));
+      setActiveTab(tab);
+      setSidebarOpen(false);
+    }
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop: the menu can shrink to an icon rail; the choice is remembered on this device.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem('sidebarCollapsed') === '1'; } catch { return false; } });
   const toggleSidebarCollapsed = () => setSidebarCollapsed((c) => { const n = !c; try { localStorage.setItem('sidebarCollapsed', n ? '1' : '0'); } catch { /* ignore */ } return n; });
+  // Navy-and-neutral colour tokens apply while the dashboard is open (on <html>, so dialogs and menus match too).
+  useEffect(() => {
+    document.documentElement.classList.add('dashboard-theme');
+    return () => document.documentElement.classList.remove('dashboard-theme');
+  }, []);
   const [certificate, setCertificate] = useState<Document | null>(null);
   const [currentSubscription, setCurrentSubscription] = useState<Subscription | null>(null);
   const [userPayments, setUserPayments] = useState<Payment[]>([]);
@@ -195,26 +205,25 @@ const Dashboard = () => {
   }
 
   const renderContent = () => {
+    const overviewTab = (
+      <OverviewTab
+        user={user}
+        isAdmin={isAdmin}
+        canAccessMemberFeatures={canAccessMemberFeatures}
+        stats={stats}
+        statsReady={statsReady}
+        announcements={announcements}
+        certificate={certificate}
+        setActiveTab={goTab}
+      />
+    );
     switch (activeTab) {
       case 'overview':
-        return (
-          <OverviewTab 
-            user={user} 
-            isAdmin={isAdmin}
-            canAccessMemberFeatures={canAccessMemberFeatures}
-            stats={stats} 
-            statsReady={statsReady}
-            announcements={announcements}
-            certificate={certificate} 
-            setActiveTab={setActiveTab}
-            getStatusBadge={getStatusBadge}
-            getTierBadge={getTierBadge}
-          />
-        );
+        return overviewTab;
       case 'members':
-        return isAdmin ? <MemberManagement /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <MemberManagement key={directoryNav.nonce} initialStatus={directoryNav.status} /> : overviewTab;
       case 'approvals':
-        return isAdmin ? <RegistrationApproval /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <RegistrationApproval /> : overviewTab;
       case 'subscription':
         return (
           <SubscriptionTab 
@@ -227,17 +236,17 @@ const Dashboard = () => {
           />
         );
       case 'analytics':
-        return isAdmin ? <AnalyticsTab stats={stats} /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <AnalyticsTab stats={stats} /> : overviewTab;
       case 'payments':
-        return isAdmin ? <PaymentsTab /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <PaymentsTab /> : overviewTab;
       case 'backup':
-        return isAdmin ? <BackupManager /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <BackupManager /> : overviewTab;
       case 'audit':
-        return isAdmin ? <AuditLogViewer /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <AuditLogViewer /> : overviewTab;
       case 'notifications':
         return <NotificationsTab announcements={announcements} />;
       case 'announcements':
-        return isAdmin ? <AnnouncementsTab user={user} /> : <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return isAdmin ? <AnnouncementsTab user={user} /> : overviewTab;
       case 'kyc':
         return !isAdmin && (user.registrationStatus === 'draft' || user.registrationStatus === 'requires_info' || !user.registrationStatus) ? (
           <KycApplicationForm
@@ -247,9 +256,7 @@ const Dashboard = () => {
               setActiveTab('subscription');
             }}
           />
-        ) : (
-          <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />
-        );
+        ) : overviewTab;
       case 'settings':
         return isAdmin ? <SettingsTab /> : <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} /><MyDataCard /></div>;
       case 'profile':
@@ -275,12 +282,12 @@ const Dashboard = () => {
           </div>
         );
       default:
-        return <OverviewTab user={user} isAdmin={isAdmin} canAccessMemberFeatures={canAccessMemberFeatures} stats={stats} announcements={announcements} certificate={certificate} setActiveTab={setActiveTab} getStatusBadge={getStatusBadge} getTierBadge={getTierBadge} />;
+        return overviewTab;
     }
   };
 
   return (
-    <div className="flex h-screen bg-gray-50">
+    <div className="flex h-screen bg-background">
       {/* Mobile backdrop */}
       <div
         aria-hidden="true"
@@ -291,7 +298,8 @@ const Dashboard = () => {
       <div className="print:hidden contents">
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={goTab}
+        user={user}
         isAdmin={isAdmin}
         canAccessMemberFeatures={canAccessMemberFeatures}
         hasPermission={hasPermission}

@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { DraftReminders } from '@/components/DraftReminders';
+import { AWAITING_REVIEW_STATUSES } from '@/components/dashboard/AwaitingReviewCard';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from '@/components/ui/use-toast';
 import {
@@ -39,7 +40,9 @@ export const RegistrationApproval = () => {
   const [applications, setApplications] = useState<RegistrationApplication[]>([]);
   const [selectedApplication, setSelectedApplication] = useState<RegistrationApplication | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<RegistrationStatus>('submitted');
+  // 'awaiting' = the whole review queue (Pending + Under Review). It is what the Pending Approvals card counts
+  // and what the dashboard's Applications Awaiting Review card lists.
+  const [activeTab, setActiveTab] = useState<RegistrationStatus | 'awaiting'>('awaiting');
   const [searchTerm, setSearchTerm] = useState('');
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -65,7 +68,7 @@ export const RegistrationApproval = () => {
   const loadApplications = useCallback(async () => {
     setIsLoading(true);
     try {
-      const apps = await memberService.getRegistrationApplications(activeTab);
+      const apps = await memberService.getRegistrationApplications(activeTab === 'awaiting' ? AWAITING_REVIEW_STATUSES : activeTab);
       setApplications(apps);
     } catch (error) {
       toast({
@@ -606,8 +609,9 @@ export const RegistrationApproval = () => {
         </Button>
       </div>
 
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as RegistrationStatus)}>
+      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as RegistrationStatus | 'awaiting')}>
         <TabsList className="w-full overflow-x-auto flex-nowrap justify-start">
+          <TabsTrigger value="awaiting">Awaiting Review</TabsTrigger>
           <TabsTrigger value="submitted">Pending</TabsTrigger>
           <TabsTrigger value="under_review">Under Review</TabsTrigger>
           <TabsTrigger value="approved">Approved</TabsTrigger>

@@ -17,8 +17,8 @@ async function main() {
       lastName: 'User',
       role: 'admin',
       membershipStatus: 'active',
-      membershipTier: 'gold',
-      membershipCategory: 'individual',
+      membershipTier: 'admin', // administrator account, not a membership (see seedAdmins.ts)
+      membershipCategory: null,
       phone: '+260 976 000000',
       organization: 'MISA Zambia',
       createdAt: new Date('2024-01-01'),

@@ -1141,9 +1141,25 @@ const withValidity = async (users: any[]) => {
   return users.map((u) => ({ ...publicUser(u), currentValidUntil: latest.get(u.id) ?? null }));
 };
 
+// Who counts as a member. Role, account status and membership are separate things:
+//  - role 'member' / 'guest' accounts are members (their row IS their membership record);
+//  - an administrator is listed and counted ONLY when they also hold a genuine membership, meaning a
+//    member number, a subscription or an approved application linked to the account.
+// The member directory, Recent Members and every dashboard statistic share this one definition so the
+// numbers on the KPI cards always match the lists they link to.
+const memberWhere: Prisma.userWhereInput = {
+  OR: [
+    { role: { not: 'admin' } },
+    { memberNumber: { not: null } },
+    { subscriptions: { some: {} } },
+    { applications: { some: { status: 'approved' } } },
+  ],
+};
+
 app.get('/api/members', requireAdmin, async (req, res) => {
   try {
     const members = await prisma.user.findMany({
+      where: memberWhere,
       orderBy: { createdAt: 'desc' }
     });
     res.json(await withValidity(members));
@@ -1589,7 +1605,9 @@ app.use('/uploads/certificates', express.static(path.resolve(__dirname, '../../u
 app.get('/api/applications', requireAdmin, async (req, res) => {
   try {
     const { status } = req.query;
-    const filter = status ? { status: String(status) } : {};
+    // `status` may be one value or a comma separated list (e.g. 'submitted,under_review' = the review queue).
+    const statuses = status ? String(status).split(',').map((v) => v.trim()).filter(Boolean) : [];
+    const filter = statuses.length === 0 ? {} : statuses.length === 1 ? { status: statuses[0] } : { status: { in: statuses } };
     const apps = await prisma.registrationapplication.findMany({
       where: filter,
       orderBy: { submittedAt: 'desc' },
@@ -2120,15 +2138,15 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
       newMembersThisMonth,
       paymentsThisYear
     ] = await Promise.all([
-      prisma.user.count(),
-      prisma.user.groupBy({ by: ['membershipStatus'], _count: { _all: true } }),
-      prisma.user.groupBy({ by: ['membershipTier'], _count: { _all: true } }),
-      prisma.user.groupBy({ by: ['membershipCategory'], _count: { _all: true } }),
-      prisma.user.groupBy({ by: ['province', 'district'], _count: { _all: true }, where: { role: { not: 'admin' }, registrationStatus: 'approved' } }),
+      prisma.user.count({ where: memberWhere }),
+      prisma.user.groupBy({ by: ['membershipStatus'], _count: { _all: true }, where: memberWhere }),
+      prisma.user.groupBy({ by: ['membershipTier'], _count: { _all: true }, where: memberWhere }),
+      prisma.user.groupBy({ by: ['membershipCategory'], _count: { _all: true }, where: memberWhere }),
+      prisma.user.groupBy({ by: ['province', 'district'], _count: { _all: true }, where: { AND: [memberWhere, { registrationStatus: 'approved' }] } }),
       prisma.registrationapplication.groupBy({ by: ['status'], _count: { _all: true } }),
       prisma.user.count({
         where: {
-          createdAt: { gte: monthStart }
+          AND: [memberWhere, { createdAt: { gte: monthStart } }]
         }
       }),
       prisma.payment.findMany({

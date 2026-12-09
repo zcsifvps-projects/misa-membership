@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { User as UserType, MembershipStatus, MembershipTier, MembershipCategory } from '@/types';
 import { memberService } from '@/services/memberService';
+import { MemberIdentity } from '@/components/members/MemberParts';
 
 interface MemberListProps {
   members: UserType[];
@@ -220,27 +221,9 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
         >
           <CardContent className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-4">
-                <Avatar className="h-12 w-12">
-                  <AvatarFallback className="bg-blue-100 text-blue-600 text-lg">
-                    {member.firstName[0]}{member.lastName[0]}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="flex-1">
-                  <h4 className="font-semibold text-gray-900">
-                    {member.firstName} {member.lastName}
-                  </h4>
-                  <p className="text-sm text-gray-600">{member.email}</p>
-                  <div className="flex items-center gap-2 mt-1">
-                    {getStatusBadge(member)}
-                    {getTierBadge(member.membershipTier)}
-                    {getCategoryBadge(member.membershipCategory || 'individual')}
-                    {member.isAssociate && <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">Associate</Badge>}
-                  </div>
-                </div>
-              </div>
+              <MemberIdentity member={member} className="min-w-0 flex-1 basis-64" />
               <div className="text-right">
-                <p className="text-sm text-gray-600">{member.organization || 'Individual'}</p>
+                {member.organization && <p className="text-sm text-gray-600">{member.organization}</p>}
                 <p className="text-xs text-gray-500">
                   {member.city ? `${member.city}, ${member.country}` : 'Location not specified'}
                 </p>
@@ -323,7 +306,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
                   <div className="flex gap-2 mt-2">
                     {getStatusBadge(selectedMember)}
                     {getTierBadge(selectedMember.membershipTier)}
-                    {getCategoryBadge(selectedMember.membershipCategory || 'individual')}
+                    {selectedMember.membershipCategory && getCategoryBadge(selectedMember.membershipCategory)}
                   </div>
                 </div>
               </div>

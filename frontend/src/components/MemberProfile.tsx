@@ -605,13 +605,13 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
                 <div>
                   <Label className="text-gray-600">Category</Label>
                   <p className="text-lg font-semibold text-gray-900 capitalize">
-                    {user.membershipCategory || 'Individual'}
+                    {user.membershipCategory || '—'}
                   </p>
                 </div>
                 <div>
                   <Label className="text-gray-600">Tier</Label>
                   <p className="text-lg font-semibold text-gray-900 capitalize">
-                    {user.membershipTier}
+                    {user.membershipTier && user.membershipTier !== ('admin' as string) ? user.membershipTier : '—'}
                   </p>
                 </div>
                 <Separator />

@@ -26,6 +26,23 @@ export default {
         drawer: 'cubic-bezier(0.32, 0.72, 0, 1)',
       },
       colors: {
+        // Dashboard palette (navy and neutrals). Use these for status, notices and actions.
+        misa: {
+          navy: "#173F68",
+          blue: "#245B8F",
+          page: "#F5F7FA",
+          ink: "#17212F",
+          muted: "#64748B",
+          line: "#E2E8F0",
+          success: "#15803D",
+          "success-tint": "#DCFCE7",
+          pending: "#B7791F",
+          "pending-text": "#92400E",
+          "pending-tint": "#FEF3C7",
+          danger: "#B42318",
+          "danger-tint": "#FEE2E2",
+          "info-tint": "#DBEAFE",
+        },
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",

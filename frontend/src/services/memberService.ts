@@ -474,7 +474,8 @@ class MemberService {
   }
 
   // Registration Applications
-  async getRegistrationApplications(status?: RegistrationStatus): Promise<RegistrationApplication[]> {
+  // `status` is one status, or a comma separated list such as 'submitted,under_review'.
+  async getRegistrationApplications(status?: RegistrationStatus | string): Promise<RegistrationApplication[]> {
     const url = new URL(`${API_BASE}/applications`, window.location.origin);
     if (status) url.searchParams.append('status', status);
     return fetchJson(url.toString());

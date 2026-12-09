@@ -5,7 +5,11 @@ import {
   FileText, Bell, User as UserIcon, Award, LogOut, UserCheck,
   Megaphone, ClipboardList, X, Settings, ChevronDown, Server, Coins, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
-import { Document } from '@/types';
+import { Document, User } from '@/types';
+import { PersonAvatar } from '@/components/members/MemberParts';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+
+const roleLabel = (role?: string) => (role === 'admin' ? 'Administrator' : role === 'member' ? 'Member' : role === 'guest' ? 'Guest' : '');
 
 interface SidebarProps {
   activeTab: string;
@@ -15,6 +19,8 @@ interface SidebarProps {
   hasPermission: (p: string) => boolean;
   certificate: Document | null;
   logout: () => void;
+  /** Authenticated profile: drives the avatar, full name and role in the footer. */
+  user: User;
   registrationStatus?: string;
   isOpen?: boolean;
   onClose?: () => void;
@@ -23,8 +29,20 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
 }
 
-export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatures, hasPermission, certificate, logout, registrationStatus, isOpen = false, onClose, collapsed = false, onToggleCollapse }: SidebarProps) => {
+export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatures, hasPermission, certificate, logout, user, registrationStatus, isOpen = false, onClose, collapsed = false, onToggleCollapse }: SidebarProps) => {
   const handleNav = (tab: string) => { setActiveTab(tab); onClose?.(); };
+  const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
+  const logoutButton = (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label="Logout"
+      className="sb-logout shrink-0 gap-1.5 px-2 font-medium text-misa-danger hover:bg-misa-danger-tint hover:text-misa-danger"
+      onClick={logout}
+    >
+      <LogOut className="h-4 w-4 shrink-0" /><span className="sb-logout-label">Logout</span>
+    </Button>
+  );
 
   const groupFor: Record<string, string> = {
     members: 'members', approvals: 'members',
@@ -66,7 +84,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
           </div>
         </div>
       </div>
-      <nav className="flex-1 p-4 overflow-y-auto">
+      <nav className="flex-1 min-h-0 p-4 overflow-y-auto" aria-label="Dashboard menu">
         <div className="space-y-1">
           <Button title="Overview" variant={activeTab === "overview" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("overview")}><LayoutDashboard className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Overview</span></Button>
 
@@ -119,11 +137,25 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
           {certificate && canAccessMemberFeatures && <Button title="My Certificate" variant={activeTab === "certificate" ? "default" : "ghost"} className="w-full justify-start text-blue-600 font-bold" onClick={() => handleNav("certificate")}><Award className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">My Certificate</span></Button>}
         </div>
       </nav>
-      <div className="sb-foot p-4 border-t border-gray-200 space-y-1">
+      <div className="sb-foot shrink-0 px-3 py-4 border-t border-gray-200 space-y-3">
         <Button variant="ghost" title={collapsed ? 'Expand menu' : 'Collapse menu'} className="hidden w-full justify-start text-gray-600 lg:flex" onClick={onToggleCollapse}>
           {collapsed ? <PanelLeftOpen className="mr-3 h-4 w-4 shrink-0" /> : <PanelLeftClose className="mr-3 h-4 w-4 shrink-0" />}<span className="truncate sb-label">Collapse menu</span>
         </Button>
-        <Button title="Logout" variant="ghost" className="w-full justify-start text-red-600 hover:text-red-700 hover:bg-red-50" onClick={logout}><LogOut className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Logout</span></Button>
+        <div className="sb-user flex items-center gap-2">
+          <div className="shrink-0" title={fullName}>
+            <PersonAvatar firstName={user.firstName} lastName={user.lastName} src={user.avatar} />
+          </div>
+          <div className="sb-user-text min-w-0 flex-1">
+            <p className="truncate text-[13px] font-semibold leading-5 text-misa-ink" title={fullName}>{fullName}</p>
+            {roleLabel(user.role) && <p className="truncate text-xs text-misa-muted">{roleLabel(user.role)}</p>}
+          </div>
+          {collapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>{logoutButton}</TooltipTrigger>
+              <TooltipContent side="right">Logout</TooltipContent>
+            </Tooltip>
+          ) : logoutButton}
+        </div>
       </div>
     </div>
   );

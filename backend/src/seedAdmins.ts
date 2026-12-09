@@ -22,9 +22,12 @@ async function main() {
         lastName: a.lastName,
         password: hash,
         role: 'admin',
+        // An administrator account is not a membership. The tier column is required, so it holds the
+        // marker 'admin' (never a real tier) and the category stays empty; the account is excluded from
+        // member lists and statistics unless it is linked to a genuine membership.
         membershipStatus: 'active',
-        membershipTier: 'gold',
-        membershipCategory: 'individual',
+        membershipTier: 'admin',
+        membershipCategory: null,
         registrationStatus: 'approved',
         organization: 'MISA Zambia',
         createdAt: new Date(),

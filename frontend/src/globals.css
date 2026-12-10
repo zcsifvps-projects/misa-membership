@@ -192,6 +192,32 @@ section[id] { scroll-margin-top: 6rem; }
   .sb-collapsed .sb-user .sb-profile { flex: none; width: auto; padding: 0.25rem; border-radius: 9999px; }
 }
 
+/* Admin KPI cards: the whole card is a link. Subtle lift on real pointers, no movement for touch or reduced motion. */
+.kpi-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px rgba(23, 63, 104, 0.04);
+  cursor: pointer;
+  color: inherit;
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .kpi-card:hover {
+    transform: translateY(-2px);
+    border-color: #94aec8;
+    box-shadow: 0 4px 12px rgba(23, 63, 104, 0.08);
+  }
+}
+.kpi-card:active { transform: translateY(0); }
+.kpi-card:focus-visible { outline: 2px solid #245b8f; outline-offset: 3px; }
+@media (hover: none) {
+  .kpi-card:active { border-color: #94aec8; background: #f5f7fa; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kpi-card { transition: none; }
+  .kpi-card:hover { transform: none; }
+}
+
 /* Content that replaces a loading skeleton eases in: short, ease-out, staggered by the caller (max 40ms apart).
    Reduced motion keeps the fade and drops the movement. */
 @keyframes rise-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

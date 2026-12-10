@@ -24,6 +24,7 @@ import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
 import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
+import { readPageRequest, clampPage, pageResult, endOfDayIfDateOnly } from './paging';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
@@ -1227,12 +1228,41 @@ const memberWhere: Prisma.userWhereInput = {
   ],
 };
 
+// Directory filters. Each one is optional; with none the directory is the full member list as before.
+const buildMemberFilter = (q: Record<string, unknown>): Prisma.userWhereInput => {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const and: Prisma.userWhereInput[] = [memberWhere];
+  const pick = (v: unknown) => { const s = str(v); return s && s !== 'all' ? s : ''; };
+  if (pick(q.status)) and.push({ membershipStatus: pick(q.status).toLowerCase() });
+  if (pick(q.tier)) and.push({ membershipTier: pick(q.tier) });
+  if (pick(q.category)) and.push({ membershipCategory: pick(q.category) });
+  if (pick(q.province)) and.push({ province: pick(q.province) });
+  if (pick(q.district)) and.push({ district: pick(q.district) });
+  const text = str(q.q).slice(0, 80);
+  if (text) and.push({ OR: [
+    { firstName: { contains: text } }, { lastName: { contains: text } }, { email: { contains: text } },
+    { organization: { contains: text } }, { memberNumber: { contains: text } },
+  ] });
+  return and.length === 1 ? memberWhere : { AND: and };
+};
+const memberOrder = (sort: unknown): Prisma.userOrderByWithRelationInput[] =>
+  sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }]
+    : sort === 'name' ? [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }]
+      : [{ createdAt: 'desc' }, { id: 'desc' }];
+
 app.get('/api/members', requireAdmin, async (req, res) => {
   try {
-    const members = await prisma.user.findMany({
-      where: memberWhere,
-      orderBy: { createdAt: 'desc' }
-    });
+    const where = buildMemberFilter(req.query as Record<string, unknown>);
+    const orderBy = memberOrder(req.query.sort);
+    const paging = readPageRequest(req.query as Record<string, unknown>);
+    if (paging) {
+      // Server-side paging: only one page of rows leaves the database, whatever the size of the directory.
+      const total = await prisma.user.count({ where });
+      const { skip, pageSize } = clampPage(paging, total);
+      const rows = await prisma.user.findMany({ where, orderBy, skip, take: pageSize });
+      return res.json(pageResult(await withValidity(rows), total, paging));
+    }
+    const members = await prisma.user.findMany({ where, orderBy });
     res.json(await withValidity(members));
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
@@ -1688,10 +1718,24 @@ app.get('/api/applications', requireAdmin, async (req, res) => {
     const { status } = req.query;
     // `status` may be one value or a comma separated list (e.g. 'submitted,under_review' = the review queue).
     const statuses = status ? String(status).split(',').map((v) => v.trim()).filter(Boolean) : [];
-    const filter = statuses.length === 0 ? {} : statuses.length === 1 ? { status: statuses[0] } : { status: { in: statuses } };
+    const filter: Prisma.registrationapplicationWhereInput = statuses.length === 0 ? {} : statuses.length === 1 ? { status: statuses[0] } : { status: { in: statuses } };
+    const text = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+    const where: Prisma.registrationapplicationWhereInput = text
+      ? { AND: [filter, { OR: [{ firstName: { contains: text } }, { lastName: { contains: text } }, { email: { contains: text } }, { organization: { contains: text } }] }] }
+      : filter;
+    // Newest submission first by default; ?sort=oldest gives first-come-first-served (the overview Review Queue).
+    const orderBy: Prisma.registrationapplicationOrderByWithRelationInput[] =
+      req.query.sort === 'oldest' ? [{ submittedAt: 'asc' }, { id: 'asc' }] : [{ submittedAt: 'desc' }, { id: 'desc' }];
+    const paging = readPageRequest(req.query as Record<string, unknown>);
+    if (paging) {
+      const total = await prisma.registrationapplication.count({ where });
+      const { skip, pageSize } = clampPage(paging, total);
+      const items = await prisma.registrationapplication.findMany({ where, orderBy, skip, take: pageSize, include: { documents: true } });
+      return res.json(pageResult(items, total, paging));
+    }
     const apps = await prisma.registrationapplication.findMany({
-      where: filter,
-      orderBy: { submittedAt: 'desc' },
+      where,
+      orderBy,
       include: { documents: true }
     });
     res.json(apps);
@@ -2472,6 +2516,65 @@ app.get('/api/analytics/recent-activity', requireAdmin, async (req, res) => {
   }
 });
 
+// Overview "Recent Activity": the newest approvals and confirmed payments, merged, newest first.
+// Read-only and admin-only. Uses the approval and confirmation timestamps, so the preview reflects what happened
+// most recently, not when a row was first created. The preview size never affects KPI totals or any full list.
+const ACTIVITY_MEMBER_SELECT = {
+  id: true, firstName: true, lastName: true, email: true, avatar: true, role: true,
+  membershipStatus: true, registrationStatus: true, membershipTier: true, membershipCategory: true, isAssociate: true, memberNumber: true,
+} as const;
+
+app.get('/api/dashboard/recent-activity', requireAdmin, async (req, res) => {
+  try {
+    const parsed = Number.parseInt(String(req.query.limit || '4'), 10);
+    const limit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 10) : 4;
+    const [approvals, confirmedManual, completedOnline] = await Promise.all([
+      prisma.registrationapplication.findMany({
+        where: { status: 'approved', approvedAt: { not: null }, userId: { not: null }, user: { is: memberWhere } },
+        orderBy: [{ approvedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        select: { id: true, approvedAt: true, membershipTier: true, membershipCategory: true, user: { select: ACTIVITY_MEMBER_SELECT } },
+      }),
+      prisma.payment.findMany({
+        where: { status: 'completed', confirmedAt: { not: null } },
+        orderBy: [{ confirmedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        select: { id: true, amount: true, currency: true, kind: true, receiptNumber: true, paymentMethod: true, confirmedAt: true, receivedAt: true, createdAt: true, user: { select: ACTIVITY_MEMBER_SELECT } },
+      }),
+      prisma.payment.findMany({
+        where: { status: 'completed', confirmedAt: null },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        select: { id: true, amount: true, currency: true, kind: true, receiptNumber: true, paymentMethod: true, confirmedAt: true, receivedAt: true, createdAt: true, user: { select: ACTIVITY_MEMBER_SELECT } },
+      }),
+    ]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const person = (u: any) => (u ? { ...u, role: undefined } : null);
+    const items = [
+      ...approvals.filter((a) => a.user).map((a) => ({
+        id: `approval-${a.id}`,
+        type: 'member_approved' as const,
+        at: a.approvedAt as Date,
+        applicationId: a.id,
+        member: person(a.user),
+      })),
+      ...[...confirmedManual, ...completedOnline].map((p) => ({
+        id: `payment-${p.id}`,
+        type: 'payment_confirmed' as const,
+        at: (p.confirmedAt || p.createdAt) as Date,
+        payment: { id: p.id, amount: p.amount, currency: p.currency, kind: p.kind, receiptNumber: p.receiptNumber, paymentMethod: p.paymentMethod, receivedAt: p.receivedAt },
+        member: person(p.user),
+      })),
+    ]
+      .sort((a, b) => b.at.getTime() - a.at.getTime() || (a.id < b.id ? 1 : -1))
+      .slice(0, limit)
+      .map((e) => ({ ...e, at: e.at.toISOString() }));
+    res.json(items);
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
 // Subscriptions & Payments API
 app.get('/api/subscriptions/current', authenticateToken, async (req, res) => {
   try {
@@ -2933,10 +3036,15 @@ app.get('/api/payments', authenticateToken, async (req, res) => {
     }
     // Non-staff are pinned to their own id whatever else is sent.
     const filter = buildPaymentFilter(isStaffReq ? req.query : { ...req.query, userId: requester.id });
+    // ?page= switches to server-side paging ({ items, total, ... }); without it the old capped array is returned.
+    const paging = isStaffReq ? readPageRequest(req.query as Record<string, unknown>) : null;
+    const total = paging ? await prisma.payment.count({ where: filter }) : 0;
+    const window = paging ? clampPage(paging, total) : null;
     const payments = await prisma.payment.findMany({
       where: filter,
-      orderBy: { createdAt: 'desc' },
-      take: PAYMENT_LIST_LIMIT,
+      orderBy: req.query.sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: window ? window.skip : undefined,
+      take: window ? window.pageSize : PAYMENT_LIST_LIMIT,
       include: { user: { select: { firstName: true, lastName: true, email: true, memberNumber: true } } },
     });
     if (!isStaffReq) {
@@ -2955,14 +3063,15 @@ app.get('/api/payments', authenticateToken, async (req, res) => {
     const proofIds = payments.map((p) => p.proofDocumentId).filter((v): v is string => !!v);
     const proofDocs = proofIds.length ? await prisma.document.findMany({ where: { id: { in: proofIds } }, select: { id: true, mimeType: true } }) : [];
     const mimeById = new Map(proofDocs.map((d) => [d.id, d.mimeType]));
-    res.json(payments.map((p) => ({
+    const staffRows = payments.map((p) => ({
       ...p,
       proofMimeType: p.proofDocumentId ? mimeById.get(p.proofDocumentId) || null : null,
       recordedByName: p.recordedById ? nameById.get(p.recordedById) || null : null,
       confirmedByName: p.confirmedById ? nameById.get(p.confirmedById) || null : null,
       rejectedByName: p.rejectedById ? nameById.get(p.rejectedById) || null : null,
       cancelledByName: p.cancelledById ? nameById.get(p.cancelledById) || null : null,
-    })));
+    }));
+    res.json(paging ? pageResult(staffRows, total, paging) : staffRows);
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }
@@ -3930,12 +4039,18 @@ app.post('/api/backup/run', requireAdmin, async (req, res) => {
 });
 
 // GET list of real backups (completed, from the manual config), newest first
-app.get('/api/backup/list', requireAdmin, async (_req, res) => {
+app.get('/api/backup/list', requireAdmin, async (req, res) => {
   try {
+    // ?page= pages through every backup (adds total/page/pageSize/totalPages); without it the newest 100 as before.
+    const paging = readPageRequest(req.query as Record<string, unknown>);
+    const backupWhere = { configName: 'Manual Backups' };
+    const total = paging ? await prisma.backup.count({ where: backupWhere }) : 0;
+    const window = paging ? clampPage(paging, total) : null;
     const rows = await prisma.backup.findMany({
-      where: { configName: 'Manual Backups' },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      where: backupWhere,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: window ? window.skip : undefined,
+      take: window ? window.pageSize : 100,
     });
     // annotate with whether the file still exists on disk
     const list = rows.map((b) => ({
@@ -3951,6 +4066,7 @@ app.get('/api/backup/list', requireAdmin, async (_req, res) => {
     const daysSince = lastRun ? Math.floor((Date.now() - new Date(lastRun).getTime()) / 86400000) : null;
     res.json({
       backups: list,
+      ...(paging ? { total, page: window!.page, pageSize: window!.pageSize, totalPages: window!.totalPages } : {}),
       lastRun,
       daysSinceLastBackup: daysSince,
       reminderEnabled: reminderCfg ? reminderCfg.value === 'true' : true,
@@ -4410,6 +4526,7 @@ app.delete('/api/announcements/:id', requireAdmin, async (req, res) => {
 app.get(['/api/audit', '/api/audit-logs'], requireAdmin, async (req, res) => {
   try {
     const { category, severity, search, startDate, endDate, userId, limit = 100 } = req.query;
+    const paging = readPageRequest(req.query as Record<string, unknown>);
     
     const filter: Prisma.auditlogWhereInput = {};
     if (category && category !== 'all') filter.category = String(category);
@@ -4419,7 +4536,8 @@ app.get(['/api/audit', '/api/audit-logs'], requireAdmin, async (req, res) => {
     if (startDate || endDate) {
       filter.timestamp = {};
       if (startDate) filter.timestamp.gte = new Date(String(startDate));
-      if (endDate) filter.timestamp.lte = new Date(String(endDate));
+      // A date-only end ("2026-12-10") includes the whole of that day.
+      if (endDate) filter.timestamp.lte = endOfDayIfDateOnly(String(endDate));
     }
     
     if (search) {
@@ -4431,10 +4549,17 @@ app.get(['/api/audit', '/api/audit-logs'], requireAdmin, async (req, res) => {
       ];
     }
     
+    if (paging) {
+      const total = await prisma.auditlog.count({ where: filter });
+      const { skip, pageSize } = clampPage(paging, total);
+      const items = await prisma.auditlog.findMany({ where: filter, orderBy: [{ timestamp: 'desc' }, { id: 'desc' }], skip, take: pageSize });
+      return res.json(pageResult(items, total, paging));
+    }
+    const parsedLimit = Number.parseInt(String(limit), 10);
     const logs = await prisma.auditlog.findMany({
       where: filter,
       orderBy: { timestamp: 'desc' },
-      take: Number.parseInt(String(limit), 10)
+      take: Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 10000) : 100
     });
     
     res.json(logs);
@@ -4490,7 +4615,8 @@ app.get('/api/audit/summary', requireAdmin, async (req, res) => {
     if (startDate || endDate) {
       filter.timestamp = {};
       if (startDate) filter.timestamp.gte = new Date(String(startDate));
-      if (endDate) filter.timestamp.lte = new Date(String(endDate));
+      // A date-only end ("2026-12-10") includes the whole of that day.
+      if (endDate) filter.timestamp.lte = endOfDayIfDateOnly(String(endDate));
     }
     
     const logs = await prisma.auditlog.findMany({ where: filter });

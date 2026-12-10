@@ -27,8 +27,20 @@ import {
   ManualChange,
   FinanceAccount,
   PaymentsModeInfo,
-  PaymentDue
+  PaymentDue,
+  PageResult,
+  DashboardActivity,
 } from '@/types';
+
+export interface MemberListParams {
+  q?: string;
+  status?: string;
+  tier?: string;
+  category?: string;
+  province?: string;
+  district?: string;
+  sort?: 'newest' | 'oldest' | 'name';
+}
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
@@ -488,6 +500,21 @@ class MemberService {
     return fetchJson(url.toString());
   }
 
+  /** One page of applications (server-side paging). `sort: 'oldest'` = first submitted first. */
+  async getRegistrationApplicationsPage(params: { status?: string; q?: string; sort?: 'newest' | 'oldest'; page: number; pageSize: number }): Promise<PageResult<RegistrationApplication>> {
+    return fetchJson(this.listQuery('applications', params));
+  }
+
+  // Builds /api/<path>?a=b, leaving out empty values and 'all'.
+  private listQuery(path: string, params: object): string {
+    const url = new URL(`${API_BASE}/${path}`, window.location.origin);
+    Object.entries(params as Record<string, unknown>).forEach(([k, v]) => {
+      if (v === undefined || v === null || v === '' || v === 'all') return;
+      url.searchParams.set(k, String(v));
+    });
+    return url.toString();
+  }
+
   async getRegistrationApplication(id: string): Promise<RegistrationApplication | null> {
     try {
       return await fetchJson(`${API_BASE}/applications/${id}`);
@@ -571,6 +598,16 @@ class MemberService {
   // Member Management
   async getMembers(): Promise<User[]> {
     return fetchJson(`${API_BASE}/members`);
+  }
+
+  /** One page of the Member Directory (server-side paging, search and filters). */
+  async getMembersPage(params: MemberListParams & { page: number; pageSize: number }): Promise<PageResult<User>> {
+    return fetchJson(this.listQuery('members', params));
+  }
+
+  /** Every member matching the filters, unpaged (used by Export CSV). */
+  async getMembersFiltered(params: MemberListParams): Promise<User[]> {
+    return fetchJson(this.listQuery('members', params));
   }
 
   async createMember(memberData: Omit<User, 'id' | 'createdAt' | 'updatedAt'>): Promise<User> {
@@ -733,6 +770,9 @@ class MemberService {
   }
   async getStaffPayments(params: Record<string, string | undefined> = {}): Promise<StaffPayment[]> {
     return await fetchJson(this.paymentQuery(params));
+  }
+  async getStaffPaymentsPage(params: Record<string, string | undefined>, page: number, pageSize: number): Promise<PageResult<StaffPayment>> {
+    return await fetchJson(this.paymentQuery({ ...params, page: String(page), pageSize: String(pageSize) }));
   }
   async getPaymentSummary(): Promise<PaymentSummary> {
     return await fetchJson(`${API_BASE}/payments/summary`);
@@ -1017,6 +1057,11 @@ class MemberService {
 
   async getMemberStats(): Promise<MemberStats> {
     return fetchJson(`${API_BASE}/stats`);
+  }
+
+  /** Overview Recent Activity: newest approvals and confirmed payments, merged. */
+  async getDashboardActivity(limit = 4): Promise<DashboardActivity[]> {
+    return fetchJson(`${API_BASE}/dashboard/recent-activity?limit=${limit}`);
   }
 
   async getRecentActivity(limit: number = 10): Promise<AnalyticsRecentActivity[]> {

@@ -1,15 +1,19 @@
-import { ReactNode, useEffect, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Users, UserCheck, Coins, Clock, Award, Megaphone } from 'lucide-react';
 import { memberService } from '@/services/memberService';
 import { User, MemberStats, Announcement } from '@/types';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { DashboardGreeting } from './DashboardGreeting';
 import { KpiCard } from './KpiCard';
-import { AwaitingReviewCard } from './AwaitingReviewCard';
-import { MemberIdentity, MemberStatus, membershipMeta } from '@/components/members/MemberParts';
+import { ReviewQueueCard } from './AwaitingReviewCard';
+import { RecentActivityCard } from './RecentActivityCard';
+import { ViewAllLink, shortDate } from './OverviewParts';
+import { useOverviewFocusRefresh } from './overviewQueries';
+import { MemberStatus, membershipMeta } from '@/components/members/MemberParts';
 
 interface OverviewTabProps {
   user: User;
@@ -58,8 +62,7 @@ export const OverviewTab = ({
   const isApprovedMember = user.registrationStatus === 'approved';
   const isActiveMember = user.membershipStatus === 'active';
   const isExpiredMember = user.membershipStatus === 'expired';
-  const [recentMembers, setRecentMembers] = useState<User[]>([]);
-  const [membersState, setMembersState] = useState<'loading' | 'ready' | 'error'>('loading');
+  useOverviewFocusRefresh(isAdmin);
   const [subEndDate, setSubEndDate] = useState<string | null>(null);
   const [infoRequestNotes, setInfoRequestNotes] = useState<string | null>(null);
   useEffect(() => {
@@ -80,55 +83,60 @@ export const OverviewTab = ({
     ? Math.ceil((new Date(subEndDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
     : null;
 
-  useEffect(() => {
-    if (!isAdmin) return;
-    let mounted = true;
-    // Same source as the Member Directory (GET /api/members): genuine memberships only, newest first.
-    memberService.getMembers()
-      .then((all) => {
-        if (!mounted) return;
-        const sorted = [...all].sort((a, b) => {
-          const aDate = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-          const bDate = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          return bDate - aDate;
-        });
-        setRecentMembers(sorted.slice(0, 5));
-        setMembersState('ready');
-      })
-      .catch(() => { if (mounted) setMembersState('error'); });
-    return () => { mounted = false; };
-  }, [isAdmin]);
+  // Three newest announcements, newest first. Clicking one opens it in full.
+  const latestAnnouncements = useMemo(
+    () => [...announcements].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 3),
+    [announcements],
+  );
+  const [openAnnouncement, setOpenAnnouncement] = useState<Announcement | null>(null);
 
   const announcementsCard = (
     <Card className="min-w-0 overflow-hidden border-misa-line bg-white">
       <CardHeader className="rounded-t-lg bg-misa-navy px-5 py-3">
-        <div className="flex items-center gap-2">
-          <Megaphone aria-hidden="true" className="h-5 w-5 text-white" />
-          <CardTitle className="text-base font-semibold text-white">Latest Announcements</CardTitle>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Megaphone aria-hidden="true" className="h-5 w-5 shrink-0 text-white" />
+            <CardTitle className="text-base font-semibold text-white">Latest Announcements</CardTitle>
+          </div>
+          {announcements.length > 0 && (
+            <ViewAllLink onDark to={`/dashboard?tab=${isAdmin ? 'announcements' : 'notifications'}`} />
+          )}
         </div>
       </CardHeader>
-      <CardContent className="bg-white p-5">
-        {announcements.length === 0 ? (
-          <p className="py-2 text-center text-sm text-misa-muted">No recent announcements.</p>
+      <CardContent className="bg-white px-5 py-3">
+        {latestAnnouncements.length === 0 ? (
+          <p className="py-4 text-center text-sm text-misa-muted">No recent announcements.</p>
         ) : (
-          <div className="space-y-3">
-            {announcements.slice(0, 3).map((announcement) => (
-              <div key={announcement.id} className="rounded-lg border border-misa-line bg-white p-4">
-                <div className="mb-1.5 flex items-start justify-between gap-3">
-                  <h4 className="min-w-0 break-words font-semibold text-misa-ink">{announcement.title}</h4>
-                  <span className="shrink-0 text-xs text-misa-muted">{new Date(announcement.createdAt).toLocaleDateString()}</span>
-                </div>
-                <p className="line-clamp-3 break-words text-sm leading-relaxed text-misa-muted">{announcement.content}</p>
-              </div>
+          <ul className="divide-y divide-misa-line">
+            {latestAnnouncements.map((announcement) => (
+              <li key={announcement.id}>
+                <button
+                  type="button"
+                  onClick={() => setOpenAnnouncement(announcement)}
+                  className="-mx-2 block w-[calc(100%+1rem)] rounded-md px-2 py-3 text-left transition-colors duration-150 ease-out-strong [@media(hover:hover)_and_(pointer:fine)]:hover:bg-misa-page active:bg-misa-page focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-misa-blue"
+                >
+                  <span className="mb-1 flex items-start justify-between gap-3">
+                    <span className="min-w-0 break-words font-semibold text-misa-ink">{announcement.title}</span>
+                    <time dateTime={announcement.createdAt} className="shrink-0 text-xs text-misa-muted">{shortDate(announcement.createdAt)}</time>
+                  </span>
+                  <span className="line-clamp-2 break-words text-sm leading-relaxed text-misa-muted">{announcement.content}</span>
+                </button>
+              </li>
             ))}
-            {isAdmin && (
-              <Button variant="ghost" className="w-full text-misa-blue" onClick={() => setActiveTab('announcements')}>
-                View All Announcements
-              </Button>
-            )}
-          </div>
+          </ul>
         )}
       </CardContent>
+      <Dialog open={!!openAnnouncement} onOpenChange={(o) => { if (!o) setOpenAnnouncement(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="break-words pr-6">{openAnnouncement?.title}</DialogTitle>
+            <DialogDescription>{openAnnouncement ? `Published ${shortDate(openAnnouncement.createdAt)}` : ''}</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed text-misa-ink">
+            {openAnnouncement?.content}
+          </div>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 
@@ -175,36 +183,10 @@ export const OverviewTab = ({
             />
           </div>
 
-          <div className={cn('grid grid-cols-1 lg:grid-cols-2', gridGap)}>
-            <Card className="min-w-0 border-misa-line bg-white">
-              <CardHeader className="pb-3">
-                <CardTitle className={sectionTitle}>Recent Members</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {membersState === 'loading' ? (
-                  <div className="space-y-4" role="status" aria-label="Loading members">
-                    {[0, 1, 2, 3].map((i) => (
-                      <div key={i} className="flex items-start gap-3">
-                        <Skeleton className="h-10 w-10 rounded-full" />
-                        <div className="space-y-2"><Skeleton className="h-3.5 w-32" /><Skeleton className="h-3 w-40" /><Skeleton className="h-3 w-28" /></div>
-                      </div>
-                    ))}
-                  </div>
-                ) : membersState === 'error' ? (
-                  <p role="alert" className="rounded-md border border-misa-danger/20 bg-misa-danger-tint px-3 py-2.5 text-sm text-misa-danger">Recent members could not be loaded.</p>
-                ) : recentMembers.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-misa-muted">No members found.</p>
-                ) : (
-                  <ul className="space-y-4">
-                    {recentMembers.map((member, idx) => (
-                      <li key={member.id} className="rise-in" style={{ animationDelay: `${Math.min(idx, 5) * 40}ms` }}><MemberIdentity member={member} /></li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-
-            <AwaitingReviewCard />
+          {/* Two equal columns on desktop (same height, top-aligned rows); stacked on phones and tablets. */}
+          <div className={cn('grid grid-cols-1 items-stretch lg:grid-cols-2', gridGap)}>
+            <RecentActivityCard />
+            <ReviewQueueCard />
           </div>
 
           {announcementsCard}

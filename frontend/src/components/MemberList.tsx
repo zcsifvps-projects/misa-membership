@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -35,9 +35,13 @@ interface MemberListProps {
   onStatusChange: (memberId: string, newStatus: MembershipStatus, reason?: string) => void;
   onDeleteMember?: (memberId: string) => void;
   onMembersChanged?: () => void;
+  /** Shown under the list (the shared pagination footer); hidden while a member's details are open. */
+  footer?: ReactNode;
+  /** Open this member's details straight away (e.g. clicked on the overview). */
+  openMemberId?: string;
 }
 
-export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMember, onMembersChanged }: MemberListProps) => {
+export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMember, onMembersChanged, footer, openMemberId }: MemberListProps) => {
   const [selectedMember, setSelectedMember] = useState<UserType | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [validityDate, setValidityDate] = useState('');
@@ -61,19 +65,28 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
       .then((rows: any[]) => setTierOptions((rows || []).filter((r) => r.isActive !== false)))
       .catch(() => setTierOptions([]));
   }, []);
+  // Keep the open member in step with the list after a refresh. The directory is paged, so the member may not be
+  // on the page that was reloaded (a filter or a status change can move them): then they are read directly, and
+  // the details close only when the member no longer exists.
+  const selectedRef = useRef(selectedMember);
+  selectedRef.current = selectedMember;
   useEffect(() => {
-    if (selectedMember) {
-      const updatedMember = members.find(m => m.id === selectedMember.id);
-      if (updatedMember) {
-        setSelectedMember(updatedMember);
-        // Do not overwrite editForm to avoid losing unsaved changes if a background refresh happens
-      } else {
-        // If the member no longer exists (e.g., deleted), clear selection
-        setSelectedMember(null);
-        setIsEditing(false);
-      }
+    const current = selectedRef.current;
+    if (!current) return;
+    const updatedMember = members.find(m => m.id === current.id);
+    if (updatedMember) {
+      // Do not overwrite editForm to avoid losing unsaved changes if a background refresh happens
+      setSelectedMember(updatedMember);
+      return;
     }
-  }, [members, selectedMember]);
+    let alive = true;
+    memberService.getMemberById(current.id).then((fresh) => {
+      if (!alive) return;
+      if (fresh) setSelectedMember(fresh);
+      else { setSelectedMember(null); setIsEditing(false); }
+    });
+    return () => { alive = false; };
+  }, [members]);
 
   const handleMemberClick = (member: UserType) => {
     setSelectedMember(member);
@@ -89,6 +102,14 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
       country: member.country || '',
     });
   };
+
+  // Arriving from the overview with a member to open.
+  useEffect(() => {
+    if (!openMemberId) return;
+    let alive = true;
+    memberService.getMemberById(openMemberId).then((m) => { if (alive && m) handleMemberClick(m); });
+    return () => { alive = false; };
+  }, [openMemberId]);
 
   const handleBackToList = () => {
     setSelectedMember(null);
@@ -660,7 +681,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
 
   return (
     <div className="space-y-6 min-w-0">
-      {selectedMember ? DetailView() : ListView()}
+      {selectedMember ? DetailView() : <div className="min-w-0">{ListView()}{footer}</div>}
     </div>
   );
 };

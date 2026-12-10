@@ -6,6 +6,8 @@ import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Database, Download, Loader2, RefreshCw, ShieldCheck, AlertTriangle, HardDrive } from 'lucide-react';
 import { toast } from 'sonner';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useServerPagination } from '@/hooks/usePagination';
 
 interface BackupRow {
   id: string;
@@ -24,6 +26,10 @@ interface ListResponse {
   daysSinceLastBackup: number | null;
   reminderEnabled: boolean;
   reminderDue: boolean;
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
 }
 
 const authHeaders = (): Record<string, string> => {
@@ -33,22 +39,21 @@ const authHeaders = (): Record<string, string> => {
 
 export const BackupManager = () => {
   const [data, setData] = useState<ListResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/backup/list', { headers: authHeaders() });
-      if (!res.ok) throw new Error('Failed to load backups');
-      setData(await res.json());
-    } catch {
-      toast.error('Could not load backups');
-    } finally {
-      setLoading(false);
-    }
+  // One page of backups at a time; the reminder details come with every page.
+  const fetchPage = useCallback(async (page: number, pageSize: number) => {
+    const res = await fetch(`/api/backup/list?page=${page}&pageSize=${pageSize}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error('Failed to load backups');
+    const body: ListResponse = await res.json();
+    setData(body);
+    const total = body.total ?? body.backups.length;
+    return { items: body.backups, total, page: body.page ?? 1, pageSize: body.pageSize ?? pageSize, totalPages: body.totalPages ?? 1 };
   }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const list = useServerPagination<BackupRow>(fetchPage, { storageKey: 'backups' });
+  const loading = list.initialLoading;
+  const load = list.reload;
+  useEffect(() => { if (list.error) toast.error('Could not load backups'); }, [list.error]);
 
   const runBackup = async () => {
     setRunning(true);
@@ -59,7 +64,7 @@ export const BackupManager = () => {
         throw new Error(body.error || 'Backup failed');
       }
       toast.success('Backup created');
-      await load();
+      load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Backup failed');
     } finally {
@@ -75,7 +80,7 @@ export const BackupManager = () => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = data?.backups.find((b) => b.id === id)?.filename || 'backup.sql';
+        a.download = list.items.find((b) => b.id === id)?.filename || 'backup.sql';
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
         URL.revokeObjectURL(url);
       })
@@ -112,7 +117,7 @@ export const BackupManager = () => {
           <p className="text-gray-600 mt-1">Create and download full backups of the platform database.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={load}><RefreshCw className="w-4 h-4 mr-2" />Refresh</Button>
+          <Button variant="outline" onClick={() => load()}><RefreshCw className="w-4 h-4 mr-2" />Refresh</Button>
           <Button onClick={runBackup} disabled={running} className="bg-blue-600 hover:bg-blue-700 text-white">
             {running ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Backing up...</> : <><Database className="w-4 h-4 mr-2" />Back up now</>}
           </Button>
@@ -159,15 +164,16 @@ export const BackupManager = () => {
           <CardDescription>Full database snapshots, newest first.</CardDescription>
         </CardHeader>
         <CardContent>
-          {!data || data.backups.length === 0 ? (
+          {list.total === 0 ? (
             <div className="text-center py-10 text-gray-400">
               <Database className="w-10 h-10 mx-auto mb-3 opacity-40" />
               <p className="font-medium">No backups yet</p>
               <p className="text-sm mt-1">Click &ldquo;Back up now&rdquo; to create your first backup.</p>
             </div>
           ) : (
-            <div className="divide-y divide-gray-100">
-              {data.backups.map((b) => (
+            <>
+            <div className={`divide-y divide-gray-100 transition-opacity duration-150 ${list.loading ? 'opacity-60' : ''}`} aria-busy={list.loading || undefined}>
+              {list.items.map((b) => (
                 <div key={b.id} className="flex items-center justify-between py-3 gap-3 flex-wrap">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-900 truncate">{new Date(b.createdAt).toLocaleString()}</p>
@@ -184,6 +190,8 @@ export const BackupManager = () => {
                 </div>
               ))}
             </div>
+            <DataPagination {...list.pagination} busy={list.loading} itemLabel="backups" />
+            </>
           )}
         </CardContent>
       </Card>

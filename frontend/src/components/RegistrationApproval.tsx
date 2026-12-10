@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ScrollArea } from '@/components/ui/scroll-area';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useServerPagination } from '@/hooks/usePagination';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateOverview } from '@/components/dashboard/overviewQueries';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -36,10 +39,13 @@ import {
 import { memberService } from '@/services/memberService';
 import { RegistrationApplication, RegistrationStatus, DocumentStatus } from '@/types';
 
-export const RegistrationApproval = () => {
-  const [applications, setApplications] = useState<RegistrationApplication[]>([]);
+interface RegistrationApprovalProps {
+  /** Open this application for review on arrival (clicked in the overview Review Queue). */
+  initialApplicationId?: string;
+}
+
+export const RegistrationApproval = ({ initialApplicationId }: RegistrationApprovalProps = {}) => {
   const [selectedApplication, setSelectedApplication] = useState<RegistrationApplication | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   // 'awaiting' = the whole review queue (Pending + Under Review). It is what the Pending Approvals card counts
   // and what the dashboard's Applications Awaiting Review card lists.
   const [activeTab, setActiveTab] = useState<RegistrationStatus | 'awaiting'>('awaiting');
@@ -65,25 +71,28 @@ export const RegistrationApproval = () => {
   }, [selectedApplication]);
   const [infoNotes, setInfoNotes] = useState('');
 
-  const loadApplications = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const apps = await memberService.getRegistrationApplications(activeTab === 'awaiting' ? AWAITING_REVIEW_STATUSES : activeTab);
-      setApplications(apps);
-    } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to load registration applications',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [activeTab]);
-
+  // The tab and the search are applied on the server and only one page is fetched. Changing either goes back
+  // to page 1; moving between pages keeps both.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => { const t = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 300); return () => clearTimeout(t); }, [searchTerm]);
+  const listFilters = useMemo(() => ({
+    status: activeTab === 'awaiting' ? AWAITING_REVIEW_STATUSES : activeTab,
+    q: debouncedSearch || undefined,
+  }), [activeTab, debouncedSearch]);
+  const fetchPage = useCallback(
+    (page: number, pageSize: number) => memberService.getRegistrationApplicationsPage({ ...listFilters, page, pageSize }),
+    [listFilters],
+  );
+  const list = useServerPagination<RegistrationApplication>(fetchPage, { resetKey: JSON.stringify(listFilters), storageKey: 'approvals' });
+  const filteredApplications = list.items;
+  const isLoading = list.initialLoading;
+  const queryClient = useQueryClient();
+  // Every reload follows a change (review started, approved, rejected, info requested, reactivated) or a manual
+  // refresh, so the overview Review Queue and Recent Activity are marked out of date at the same time.
+  const loadApplications = useCallback((o?: { silent?: boolean }) => { list.reload(o); invalidateOverview(queryClient); }, [list.reload, queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    loadApplications();
-  }, [loadApplications]);
+    if (list.error) toast({ title: 'Error', description: 'Failed to load registration applications', variant: 'destructive' });
+  }, [list.error]);
 
   const handleReview = async (application: any) => {
     setSelectedApplication(application);
@@ -257,12 +266,14 @@ export const RegistrationApproval = () => {
     return <Badge className={variants[status]}>{status}</Badge>;
   };
 
-  const filteredApplications = applications.filter(app =>
-    app.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    app.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    app.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    app.organization?.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  // Arriving from the overview Review Queue: open that application exactly as the Review button does.
+  useEffect(() => {
+    if (!initialApplicationId) return;
+    let alive = true;
+    memberService.getRegistrationApplication(initialApplicationId).then((app) => { if (alive && app) handleReview(app); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialApplicationId]);
 
   const ApplicationCard = ({ application }: { application: RegistrationApplication }) => (
     <Card>
@@ -603,7 +614,7 @@ export const RegistrationApproval = () => {
             Review and manage membership registration applications
           </p>
         </div>
-        <Button variant="outline" onClick={loadApplications}>
+        <Button variant="outline" onClick={() => loadApplications()}>
           <RefreshCw className="w-4 h-4 mr-2" />
           Refresh
         </Button>
@@ -632,7 +643,7 @@ export const RegistrationApproval = () => {
                 />
               </div>
 
-              <ScrollArea className="h-[calc(100vh-300px)]">
+              <div className={`transition-opacity duration-150 lg:max-h-[calc(100vh-340px)] lg:overflow-y-auto lg:pr-1 ${list.loading && !isLoading ? 'opacity-60' : ''}`} aria-busy={list.loading || undefined}>
                 <div className="space-y-4">
                   {isLoading ? (
                     <div className="text-center py-8">
@@ -650,7 +661,8 @@ export const RegistrationApproval = () => {
                     ))
                   )}
                 </div>
-              </ScrollArea>
+              </div>
+              <DataPagination {...list.pagination} busy={list.loading} itemLabel="applications" />
             </div>
 
             <div className="lg:col-span-2">

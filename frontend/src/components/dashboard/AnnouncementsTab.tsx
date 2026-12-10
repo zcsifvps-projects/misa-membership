@@ -11,6 +11,8 @@ import { Trash2, Megaphone, Send, Clock, User as UserIcon, Search, Users, CheckC
 import { memberService } from '@/services/memberService';
 import { Announcement, User } from '@/types';
 import { toast } from 'sonner';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useClientPagination } from '@/hooks/usePagination';
 
 interface AnnouncementsTabProps {
   user: User;
@@ -30,6 +32,8 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
   const [content, setContent] = useState('');
   const [target, setTarget] = useState<'all' | 'individual' | 'student' | 'institutional' | 'custom'>('all');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
+  // History is short and already in memory, so it is paged on the client with the shared footer.
+  const { pageItems: historyPage, pagination: historyPager } = useClientPagination(announcements, { storageKey: 'announcements' });
 
   const fetchAnnouncements = async () => {
     setLoading(true);
@@ -310,7 +314,7 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
                 <p className="text-gray-400 max-w-xs mx-auto">Once you send your first broadcast, it will appear here for tracking.</p>
               </div>
             ) : (
-              announcements.map((announcement) => (
+              historyPage.map((announcement) => (
                 <div 
                   key={announcement.id} 
                   className="group relative bg-white rounded-xl border border-gray-100 p-6 shadow-sm"
@@ -374,6 +378,7 @@ export const AnnouncementsTab = ({ user }: AnnouncementsTabProps) => {
               ))
             )}
           </div>
+          <DataPagination {...historyPager} itemLabel="announcements" />
         </CardContent>
       </Card>
     </div>

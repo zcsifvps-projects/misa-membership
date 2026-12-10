@@ -2,12 +2,16 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Bell, Megaphone, CheckCircle2, Clock } from 'lucide-react';
 import { Announcement } from '@/types';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useClientPagination } from '@/hooks/usePagination';
 
 interface NotificationsTabProps {
   announcements: Announcement[];
 }
 
-export const NotificationsTab = ({ announcements }: NotificationsTabProps) => (
+export const NotificationsTab = ({ announcements }: NotificationsTabProps) => {
+  const { pageItems, pagination } = useClientPagination(announcements, { storageKey: 'notifications' });
+  return (
   <div className="space-y-6">
     <div className="flex flex-wrap justify-between items-center gap-3">
       <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900 tracking-tight">Notifications & Announcements</h2>
@@ -28,7 +32,7 @@ export const NotificationsTab = ({ announcements }: NotificationsTabProps) => (
               No new notifications found.
             </div>
           ) : (
-            announcements.map((announcement) => (
+            pageItems.map((announcement) => (
               <div 
                 key={announcement.id} 
                 className="flex items-start gap-4 p-5 rounded-2xl bg-white border border-gray-50 shadow-sm relative overflow-hidden"
@@ -72,8 +76,10 @@ export const NotificationsTab = ({ announcements }: NotificationsTabProps) => (
             ))
           )}
         </div>
+        <DataPagination {...pagination} itemLabel="notifications" />
       </CardContent>
     </Card>
   </div>
-);
+  );
+};
 

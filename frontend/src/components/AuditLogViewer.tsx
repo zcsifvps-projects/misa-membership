@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useServerPagination } from '@/hooks/usePagination';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -25,57 +27,35 @@ import { auditService } from '@/services/auditService';
 import { ActivitySummary, AuditLog, AuditCategory, AlertSeverity } from '@/types';
 
 export const AuditLogViewer = () => {
-  const [logs, setLogs] = useState<AuditLog[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => { const t = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 300); return () => clearTimeout(t); }, [searchTerm]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedSeverity, setSelectedSeverity] = useState<string>('all');
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 20;
 
+  // Filters are applied by the server and only the visible page is fetched, so every log is reachable
+  // (the old screen loaded the newest 1,000 and filtered those). Changing a filter goes back to page 1.
+  const serverFilter = useMemo(() => ({
+    search: debouncedSearch || undefined,
+    category: selectedCategory !== 'all' ? selectedCategory as AuditCategory : undefined,
+    severity: selectedSeverity !== 'all' ? selectedSeverity as AlertSeverity : undefined,
+    startDate: dateRange.start || undefined,
+    endDate: dateRange.end || undefined,
+  }), [debouncedSearch, selectedCategory, selectedSeverity, dateRange.start, dateRange.end]);
+  const fetchPage = useCallback(
+    (page: number, pageSize: number) => auditService.getAuditLogsPage(serverFilter, page, pageSize),
+    [serverFilter],
+  );
+  const logList = useServerPagination<AuditLog>(fetchPage, { resetKey: JSON.stringify(serverFilter), storageKey: 'audit' });
+  const isLoading = logList.initialLoading;
+  const loadAuditLogs = async () => { logList.reload(); };
+  const hasFilters = Object.values(serverFilter).some(Boolean);
   useEffect(() => {
-    loadAuditLogs();
-  }, []);
+    if (logList.error) toast({ title: 'Error', description: 'Failed to load audit logs', variant: 'destructive' });
+  }, [logList.error]);
 
-  const loadAuditLogs = async () => {
-    setIsLoading(true);
-    try {
-      const auditLogs = await auditService.getAuditLogs(undefined, 1000);
-      setLogs(auditLogs);
-    } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to load audit logs',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const filteredLogs = useCallback(() => {
-    let filtered = logs;
-    if (searchTerm) {
-      const term = searchTerm.toLowerCase();
-      filtered = filtered.filter(log =>
-        log.description.toLowerCase().includes(term) ||
-        log.userName.toLowerCase().includes(term) ||
-        log.userEmail.toLowerCase().includes(term) ||
-        (log.targetName?.toLowerCase().includes(term) ?? false)
-      );
-    }
-    if (selectedCategory !== 'all') filtered = filtered.filter(log => log.category === selectedCategory);
-    if (selectedSeverity !== 'all') filtered = filtered.filter(log => log.severity === selectedSeverity);
-    if (dateRange.start) filtered = filtered.filter(log => new Date(log.timestamp) >= new Date(dateRange.start));
-    if (dateRange.end) filtered = filtered.filter(log => new Date(log.timestamp) <= new Date(dateRange.end));
-    return filtered;
-  }, [logs, searchTerm, selectedCategory, selectedSeverity, dateRange.start, dateRange.end]);
-
-  const allFiltered = filteredLogs();
-  const totalPages = Math.ceil(allFiltered.length / itemsPerPage);
-  const safePage = Math.min(currentPage, totalPages || 1);
-  const paginatedLogs = allFiltered.slice((safePage - 1) * itemsPerPage, safePage * itemsPerPage);
+  const paginatedLogs = logList.items;
 
   const handleExport = async (format: 'json' | 'csv') => {
     try {
@@ -112,7 +92,7 @@ export const AuditLogViewer = () => {
   };
 
   const handleDeleteFiltered = async () => {
-    if (allFiltered.length === 0) {
+    if (logList.total === 0) {
       toast({
         title: 'No Logs to Delete',
         description: 'No logs match the current filters',
@@ -183,11 +163,11 @@ export const AuditLogViewer = () => {
             <Input
               placeholder="Search logs..."
               value={searchTerm}
-              onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => { setSearchTerm(e.target.value); }}
               className="pl-10"
             />
           </div>
-          <Select value={selectedCategory} onValueChange={(v) => { setSelectedCategory(v); setCurrentPage(1); }}>
+          <Select value={selectedCategory} onValueChange={(v) => { setSelectedCategory(v); }}>
             <SelectTrigger className="w-36">
               <SelectValue placeholder="Category" />
             </SelectTrigger>
@@ -203,7 +183,7 @@ export const AuditLogViewer = () => {
               <SelectItem value="audit">Audit</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={selectedSeverity} onValueChange={(v) => { setSelectedSeverity(v); setCurrentPage(1); }}>
+          <Select value={selectedSeverity} onValueChange={(v) => { setSelectedSeverity(v); }}>
             <SelectTrigger className="w-36">
               <SelectValue placeholder="Severity" />
             </SelectTrigger>
@@ -221,16 +201,16 @@ export const AuditLogViewer = () => {
           <Input
             type="date"
             value={dateRange.start}
-            onChange={(e) => { setDateRange(prev => ({ ...prev, start: e.target.value })); setCurrentPage(1); }}
+            onChange={(e) => { setDateRange(prev => ({ ...prev, start: e.target.value })); }}
             className="w-40 text-gray-900 [color-scheme:light]"
           />
           <Input
             type="date"
             value={dateRange.end}
-            onChange={(e) => { setDateRange(prev => ({ ...prev, end: e.target.value })); setCurrentPage(1); }}
+            onChange={(e) => { setDateRange(prev => ({ ...prev, end: e.target.value })); }}
             className="w-40 text-gray-900 [color-scheme:light]"
           />
-          <Button variant="outline" onClick={() => { setDateRange({ start: '', end: '' }); setCurrentPage(1); }}>
+          <Button variant="outline" onClick={() => { setDateRange({ start: '', end: '' }); }}>
             <Calendar className="w-4 h-4 mr-2" />
             Clear Dates
           </Button>
@@ -256,10 +236,11 @@ export const AuditLogViewer = () => {
             <div className="flex flex-col items-center justify-center py-16 text-gray-400">
               <FileText className="w-10 h-10 mb-3 opacity-40" />
               <p className="font-medium">No logs found</p>
-              <p className="text-sm mt-1">{logs.length > 0 ? 'Try adjusting your filters.' : 'No activity has been recorded yet.'}</p>
+              <p className="text-sm mt-1">{hasFilters ? 'Try adjusting your filters.' : 'No activity has been recorded yet.'}</p>
             </div>
           ) : (
-            <ScrollArea className="h-[600px]">
+            <>
+            <div className={`transition-opacity duration-150 ${logList.loading ? 'opacity-60' : ''}`} aria-busy={logList.loading || undefined}>
               <div className="space-y-4">
                 {paginatedLogs.map((log) => (
                   <div key={log.id} className="p-4 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors">
@@ -309,22 +290,13 @@ export const AuditLogViewer = () => {
                   </div>
                 ))}
               </div>
-            </ScrollArea>
+            </div>
+            <DataPagination {...logList.pagination} busy={logList.loading} itemLabel="audit logs" />
+            </>
           )}
         </CardContent>
       </Card>
 
-      {totalPages > 1 && (
-        <div className="flex justify-center items-center gap-2">
-          <Button variant="outline" onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={safePage === 1}>
-            Previous
-          </Button>
-          <span className="text-sm text-gray-600">Page {safePage} of {totalPages} ({allFiltered.length} logs)</span>
-          <Button variant="outline" onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={safePage === totalPages}>
-            Next
-          </Button>
-        </div>
-      )}
     </div>
   );
 
@@ -492,7 +464,7 @@ export const AuditLogViewer = () => {
 
       <Tabs defaultValue="logs" onValueChange={(v) => { if (v === 'summary' && !summary) loadSummary(); }}>
         <TabsList className="w-full overflow-x-auto flex-nowrap justify-start">
-          <TabsTrigger value="logs">Audit Logs ({logs.length})</TabsTrigger>
+          <TabsTrigger value="logs">Audit Logs ({logList.total.toLocaleString()})</TabsTrigger>
           <TabsTrigger value="summary">Activity Summary</TabsTrigger>
         </TabsList>
 

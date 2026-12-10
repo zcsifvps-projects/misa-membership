@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -40,17 +40,23 @@ import { memberService } from '@/services/memberService';
 import { MemberStats, User, MembershipStatus, MembershipTier, MembershipCategory } from '@/types';
 import { AddMemberDialog } from './AddMemberDialog';
 import { MemberList } from './MemberList';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useServerPagination } from '@/hooks/usePagination';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateOverview } from '@/components/dashboard/overviewQueries';
 
 interface MemberManagementProps {
   /** Status filter the directory opens with, e.g. 'active' when arriving from the Active Members card. */
   initialStatus?: string;
+  /** Open this member's details on arrival (clicked on the overview). */
+  initialMemberId?: string;
 }
 
-export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProps) => {
-  const [members, setMembers] = useState<User[]>([]);
+export const MemberManagement = ({ initialStatus = 'all', initialMemberId }: MemberManagementProps) => {
   const [stats, setStats] = useState<MemberStats | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => { const t = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 300); return () => clearTimeout(t); }, [searchTerm]);
   const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [tierFilter, setTierFilter] = useState<string>('all');
   const [tierOptions, setTierOptions] = useState<Array<{ tier: string; name: string }>>([]);
@@ -69,26 +75,33 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
   const [newStatus, setNewStatus] = useState<MembershipStatus>('active');
   const [statusReason, setStatusReason] = useState('');
 
+  // Search, filters and sort are sent to the server; only the visible page of members is downloaded.
+  // Changing any of them goes back to page 1; paging keeps them.
+  const listFilters = useMemo(() => ({
+    q: debouncedSearch || undefined,
+    status: statusFilter,
+    tier: tierFilter,
+    category: categoryFilter,
+    province: provinceFilter,
+    district: districtFilter,
+    sort: 'newest' as const,
+  }), [debouncedSearch, statusFilter, tierFilter, categoryFilter, provinceFilter, districtFilter]);
+  const fetchPage = useCallback(
+    (page: number, pageSize: number) => memberService.getMembersPage({ ...listFilters, page, pageSize }),
+    [listFilters],
+  );
+  const directory = useServerPagination<User>(fetchPage, { resetKey: JSON.stringify(listFilters), storageKey: 'members' });
+  const members = directory.items;
+  const isLoading = directory.initialLoading;
+  const queryClient = useQueryClient();
+  const loadMembers = useCallback(() => { directory.reload(); invalidateOverview(queryClient); }, [directory.reload, queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    loadMembers();
+    if (directory.error) toast({ title: 'Error', description: 'Failed to load members', variant: 'destructive' });
+  }, [directory.error]);
+
+  useEffect(() => {
     loadStats();
   }, []);
-
-  const loadMembers = async () => {
-    setIsLoading(true);
-    try {
-      const membersData = await memberService.getMembers();
-      setMembers(membersData);
-    } catch (error) {
-      toast({
-        title: 'Error',
-        description: 'Failed to load members',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const loadStats = async () => {
     try {
@@ -145,9 +158,6 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
   };
 
   const handleDeleteMember = async (memberId: string) => {
-    // Optimistic UI update
-    setMembers(prev => prev.filter(m => m.id !== memberId));
-    
     try {
       const success = await memberService.deleteMember(memberId);
       if (success) {
@@ -155,6 +165,7 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
           title: 'Member Deleted',
           description: 'The member has been successfully deleted.',
         });
+        loadMembers(); // the next member moves up onto this page
         loadStats();
       } else {
         toast({
@@ -209,7 +220,19 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
 
   // Exports exactly what is currently filtered on screen. Contains personal data —
   // downloaded files should be handled according to MISA's data protection obligations.
-  const exportFilteredCsv = () => {
+  const [exporting, setExporting] = useState(false);
+  const exportFilteredCsv = async () => {
+    // The screen holds one page; the export asks the server for every member matching the same filters.
+    setExporting(true);
+    let filteredMembers: User[];
+    try {
+      filteredMembers = await memberService.getMembersFiltered(listFilters);
+    } catch (error) {
+      toast({ title: 'Export failed', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+      setExporting(false);
+      return;
+    }
+    setExporting(false);
     // A cell starting with = + - @ (or a tab / carriage return) is run as a formula by Excel and Sheets.
     // Names come from public sign-up forms, so such cells are prefixed with an apostrophe to stay plain text.
     const esc = (v: unknown) => {
@@ -233,17 +256,6 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
     URL.revokeObjectURL(url);
   };
 
-  const filteredMembers = members.filter(member =>
-    (statusFilter === 'all' || (member.membershipStatus || '').trim().toLowerCase() === statusFilter) &&
-    (tierFilter === 'all' || member.membershipTier === tierFilter) &&
-    (provinceFilter === 'all' || member.province === provinceFilter) &&
-    (districtFilter === 'all' || member.district === districtFilter) &&
-    (categoryFilter === 'all' || member.membershipCategory === categoryFilter) &&
-    (member.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-     member.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-     member.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-     member.organization?.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
 
   const StatsOverview = () => (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -306,7 +318,7 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
         </div>
         <div className="flex gap-2">
           <AddMemberDialog onMemberAdded={handleMemberAdded} />
-          <Button variant="outline" onClick={loadMembers}>
+          <Button variant="outline" onClick={() => { loadMembers(); loadStats(); }}>
             <RefreshCw className="w-4 h-4 mr-2" />
             Refresh
           </Button>
@@ -381,9 +393,9 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
                   ))}
                 </SelectContent>
               </Select>
-              <Button variant="outline" onClick={exportFilteredCsv} disabled={filteredMembers.length === 0}>
+              <Button variant="outline" onClick={exportFilteredCsv} disabled={directory.total === 0 || exporting}>
                 <Download className="w-4 h-4 mr-2" />
-                Export CSV ({filteredMembers.length})
+                {exporting ? 'Exporting…' : `Export CSV (${directory.total.toLocaleString()})`}
               </Button>
               <Select value={categoryFilter} onValueChange={setCategoryFilter}>
                 <SelectTrigger className="w-32">
@@ -405,13 +417,23 @@ export const MemberManagement = ({ initialStatus = 'all' }: MemberManagementProp
               <p className="text-gray-600">Loading members...</p>
             </div>
           ) : (
-            <MemberList
-              members={filteredMembers}
-              onMemberSelect={handleMemberSelect}
-              onStatusChange={handleMemberStatusChange}
-              onDeleteMember={handleDeleteMember}
-              onMembersChanged={() => { loadMembers(); loadStats(); }}
-            />
+            <div className={directory.loading ? 'opacity-60 transition-opacity duration-150' : 'transition-opacity duration-150'} aria-busy={directory.loading || undefined}>
+              {directory.total === 0 && !initialMemberId ? (
+                <p className="py-8 text-center text-sm text-misa-muted">
+                  {directory.error ? 'Members could not be loaded.' : 'No members match your search and filters.'}
+                </p>
+              ) : (
+                <MemberList
+                  members={members}
+                  onMemberSelect={handleMemberSelect}
+                  onStatusChange={handleMemberStatusChange}
+                  onDeleteMember={handleDeleteMember}
+                  onMembersChanged={() => { loadMembers(); loadStats(); }}
+                  openMemberId={initialMemberId}
+                  footer={<DataPagination {...directory.pagination} busy={directory.loading} itemLabel="members" />}
+                />
+              )}
+            </div>
           )}
         </CardContent>
       </Card>

@@ -88,6 +88,20 @@ class AuditService {
     return fetchJson(`${API_BASE}/audit?${params.toString()}`);
   }
 
+  /** One page of audit logs, filtered on the server (newest first). */
+  async getAuditLogsPage(filter: AuditLogFilter, page: number, pageSize: number): Promise<{ items: AuditLog[]; total: number; page: number; pageSize: number; totalPages: number }> {
+    const params = new URLSearchParams();
+    if (filter.userId) params.append('userId', filter.userId);
+    if (filter.category) params.append('category', filter.category);
+    if (filter.startDate) params.append('startDate', filter.startDate);
+    if (filter.endDate) params.append('endDate', filter.endDate);
+    if (filter.severity) params.append('severity', filter.severity);
+    if (filter.search) params.append('search', filter.search);
+    params.append('page', String(page));
+    params.append('pageSize', String(pageSize));
+    return fetchJson(`${API_BASE}/audit?${params.toString()}`);
+  }
+
   async getAuditLogById(id: string): Promise<AuditLog | null> {
     const logs = await this.getAuditLogs({ search: id }, 1);
     return logs.find(log => log.id === id) || null;

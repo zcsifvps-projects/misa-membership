@@ -440,6 +440,38 @@ export interface ProvinceBreakdown {
   districts: { district: string; total: number }[];
 }
 
+/** A list route called with ?page= answers with one page and the totals (see backend/src/paging.ts). */
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+/** Overview "Recent Activity": a member approval or a confirmed payment (GET /api/dashboard/recent-activity). */
+export interface DashboardActivityMember {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  avatar?: string | null;
+  membershipStatus?: MembershipStatus;
+  registrationStatus?: RegistrationStatus;
+  membershipTier?: MembershipTier;
+  membershipCategory?: MembershipCategory;
+  isAssociate?: boolean;
+  memberNumber?: string | null;
+}
+export interface DashboardActivity {
+  id: string;
+  type: 'member_approved' | 'payment_confirmed';
+  at: string;
+  applicationId?: string;
+  member: DashboardActivityMember | null;
+  payment?: { id: string; amount: number; currency: string; kind?: string | null; receiptNumber?: string | null; paymentMethod?: string; receivedAt?: string | null };
+}
+
 export interface AnalyticsRecentActivity {
   id: string;
   type:

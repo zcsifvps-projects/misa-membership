@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,12 +13,18 @@ import { PaymentSummary, StaffPayment } from '@/types';
 import { RecordPaymentDialog, zmw } from './RecordPaymentDialog';
 import { ProofViewer } from './ProofViewer';
 import { cn } from '@/lib/utils';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useServerPagination } from '@/hooks/usePagination';
+import { useQueryClient } from '@tanstack/react-query';
+import { invalidateOverview } from './overviewQueries';
 
 interface PaymentsTabProps {
   /** finance records and confirms; admin reads everything and may cancel. */
   role: 'admin' | 'finance';
   /** Called after anything changes, so the menu badge can refresh. */
   onChanged?: () => void;
+  /** Search the list opens with (e.g. a receipt number clicked on the overview). */
+  initialSearch?: string;
 }
 
 const STATUS_LABELS: Record<string, { label: string; cls: string }> = {
@@ -39,15 +45,13 @@ const fmtDate = (v?: string | null) => (v ? new Date(v).toLocaleDateString(undef
 const nameOf = (p: StaffPayment) => [p.user?.firstName, p.user?.lastName].filter(Boolean).join(' ') || '—';
 const kindLabel = (k?: string | null) => (k === 'registration' ? 'Registration' : k === 'renewal' ? 'Renewal' : '—');
 
-export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
+export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTabProps) => {
   const isFinance = role === 'finance';
   const [summary, setSummary] = useState<PaymentSummary | null>(null);
-  const [rows, setRows] = useState<StaffPayment[]>([]);
   const [queue, setQueue] = useState<StaffPayment[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
-  const [search, setSearch] = useState('');
-  const [debounced, setDebounced] = useState('');
+  const [sideError, setSideError] = useState('');
+  const [search, setSearch] = useState(initialSearch);
+  const [debounced, setDebounced] = useState(initialSearch.trim());
   const [source, setSource] = useState('all');
   const [status, setStatus] = useState('all');
   const [kind, setKind] = useState('all');
@@ -61,32 +65,42 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
 
   useEffect(() => { const t = setTimeout(() => setDebounced(search.trim()), 300); return () => clearTimeout(t); }, [search]);
 
-  const filters = {
+  const filters = useMemo(() => ({
     q: debounced || undefined,
     source: source === 'all' ? undefined : source,
     status: status === 'all' ? undefined : status,
     kind: kind === 'all' ? undefined : kind,
-  };
+  }), [debounced, source, status, kind]);
 
-  const load = useCallback(async () => {
-    setLoadError('');
+  // "All payments" is paged on the server: search and filters go with every page request, and changing them
+  // goes back to page 1. The export below still covers every matching payment.
+  const fetchPage = useCallback(
+    (page: number, pageSize: number) => memberService.getStaffPaymentsPage(filters, page, pageSize),
+    [filters],
+  );
+  const list = useServerPagination<StaffPayment>(fetchPage, { resetKey: JSON.stringify(filters), storageKey: 'payments' });
+  const rows = list.items;
+  const loading = list.initialLoading;
+
+  // Summary cards and the waiting queue (a short, bounded list) load separately from the paged table.
+  const loadSide = useCallback(async () => {
     try {
-      const [s, list, waiting] = await Promise.all([
+      const [s, waiting] = await Promise.all([
         memberService.getPaymentSummary(),
-        memberService.getStaffPayments({ q: debounced || undefined, source: source === 'all' ? undefined : source, status: status === 'all' ? undefined : status, kind: kind === 'all' ? undefined : kind }),
         memberService.getStaffPayments({ status: 'reported' }),
       ]);
-      setSummary(s); setRows(list); setQueue([...waiting].reverse()); // oldest first: first reported, first served
+      setSummary(s); setQueue([...waiting].reverse()); // oldest first: first reported, first served
+      setSideError('');
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : 'Payments could not be loaded.');
-    } finally {
-      setLoading(false);
+      setSideError(e instanceof Error ? e.message : 'Payments could not be loaded.');
     }
-  }, [debounced, source, status, kind]);
+  }, []);
+  useEffect(() => { loadSide(); }, [loadSide]);
 
-  useEffect(() => { setLoading(true); load(); }, [load]);
-
-  const changed = () => { load(); onChanged?.(); };
+  const loadError = list.error || sideError;
+  const load = useCallback(() => { loadSide(); list.reload(); }, [loadSide, list.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const queryClient = useQueryClient();
+  const changed = () => { loadSide(); list.reload({ silent: true }); onChanged?.(); invalidateOverview(queryClient); };
 
   const confirm = async (p: StaffPayment) => {
     setBusyId(p.id);
@@ -168,7 +182,7 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
 
       {loadError && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-misa-danger/25 bg-misa-danger-tint px-4 py-3 text-sm text-misa-danger">
-          <span>{loadError}</span><Button variant="outline" size="sm" className="bg-white" onClick={() => { setLoading(true); load(); }}>Try again</Button>
+          <span>{loadError}</span><Button variant="outline" size="sm" className="bg-white" onClick={load}>Try again</Button>
         </div>
       )}
 
@@ -253,7 +267,8 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
           ) : rows.length === 0 ? (
             <p className="py-4 text-center text-sm text-misa-muted">{loadError ? 'Payments could not be loaded.' : 'No payments match.'}</p>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className={cn('overflow-x-auto transition-opacity duration-150', list.loading && 'opacity-60')} aria-busy={list.loading || undefined}>
               <table className="w-full min-w-[56rem] text-sm">
                 <thead>
                   <tr className="border-b border-misa-line text-left text-misa-muted">
@@ -290,6 +305,8 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
                 </tbody>
               </table>
             </div>
+            <DataPagination {...list.pagination} busy={list.loading} itemLabel="payments" />
+            </>
           )}
         </CardContent>
       </Card>

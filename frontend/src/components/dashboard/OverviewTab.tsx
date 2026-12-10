@@ -59,6 +59,8 @@ export const OverviewTab = ({
   const isDraftMember = !user.registrationStatus || user.registrationStatus === 'draft';
   const isPendingReviewMember = user.registrationStatus === 'submitted' || user.registrationStatus === 'under_review';
   const isInfoRequestedMember = user.registrationStatus === 'requires_info';
+  const isRejectedMember = user.registrationStatus === 'rejected';
+  const [rejectionReason, setRejectionReason] = useState<string | null>(null);
   const isApprovedMember = user.registrationStatus === 'approved';
   const isActiveMember = user.membershipStatus === 'active';
   const isExpiredMember = user.membershipStatus === 'expired';
@@ -79,6 +81,13 @@ export const OverviewTab = ({
         .catch(() => setInfoRequestNotes(null));
     }
   }, [isAdmin, isInfoRequestedMember]);
+  useEffect(() => {
+    if (!isAdmin && isRejectedMember) {
+      memberService.getMyApplication()
+        .then((app) => setRejectionReason(app?.rejectionReason || null))
+        .catch(() => setRejectionReason(null));
+    }
+  }, [isAdmin, isRejectedMember]);
   const daysUntilExpiry = subEndDate
     ? Math.ceil((new Date(subEndDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
     : null;
@@ -215,6 +224,15 @@ export const OverviewTab = ({
               {infoRequestNotes && (
                 <p className="mt-2 border-l-2 border-misa-pending pl-3 italic">&ldquo;{infoRequestNotes}&rdquo;</p>
               )}
+            </Notice>
+          )}
+          {isRejectedMember && (
+            <Notice tone="danger" title="Application not approved">
+              <p>After review, your membership application was not approved at this time.</p>
+              {rejectionReason && (
+                <p className="mt-2 border-l-2 border-misa-danger pl-3">{rejectionReason}</p>
+              )}
+              <p className="mt-2">If you believe this was a mistake or would like to apply again, please contact the MISA Zambia Secretariat.</p>
             </Notice>
           )}
           {isApprovedMember && !isActiveMember && (

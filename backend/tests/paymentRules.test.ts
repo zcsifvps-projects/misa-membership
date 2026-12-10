@@ -134,3 +134,11 @@ test('eligibility: words that merely contain a restricted word are allowed', () 
   assert.equal(containsWholeTerm('MPs and aides', 'mp'), true);
   assert.equal(containsWholeTerm('Company', 'mp'), false);
 });
+
+test('member number: next after the HIGHEST issued, so a deleted account never causes a duplicate', async () => {
+  const { nextMemberNumber } = await import('../src/paymentRules');
+  assert.equal(nextMemberNumber(2026, []), 'MZ-2026-0001');
+  assert.equal(nextMemberNumber(2026, ['MZ-2026-0001', 'MZ-2026-0003']), 'MZ-2026-0004'); // 0002 was deleted
+  assert.equal(nextMemberNumber(2026, ['MZ-2025-0099', null, 'junk']), 'MZ-2026-0001');
+  assert.equal(nextMemberNumber(2026, ['MZ-2026-9999']), 'MZ-2026-10000');
+});

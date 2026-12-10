@@ -5,7 +5,7 @@ import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
 import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey } from './paymentRules';
 import { screenIndividualApplicant } from './eligibility';
-import { ApiError, applyPaymentToMembership, confirmInTx } from './paymentService';
+import { ApiError, applyPaymentToMembership, assignMemberNumberTx, confirmInTx } from './paymentService';
 import https from 'https';
 import { randomUUID as uuidv4 } from 'crypto';
 import path from 'path';
@@ -21,7 +21,7 @@ import multer from 'multer';
 import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapCollectionStatus, type PrimePayCallbackPayload } from './primePayIntegration';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
-import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
+import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, membershipExpiredEmail, accountDeletedEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 import { readPageRequest, clampPage, pageResult, endOfDayIfDateOnly } from './paging';
 
@@ -989,56 +989,45 @@ const activateSubscription = async (userId: string, tier: string, billingPeriod:
     );
   }
 
-  // Deactivate current active subscriptions
-  await prisma.subscription.updateMany({
-    where: { userId: String(userId), status: 'active' },
-    data: { status: 'cancelled' }
-  });
-
   const endDate = new Date();
   if (billingPeriod === 'monthly') endDate.setMonth(endDate.getMonth() + 1);
   else endDate.setFullYear(endDate.getFullYear() + 1);
 
-  const subscription = await prisma.subscription.create({
-    data: {
-      id: uuidv4(),
-      userId: String(userId),
-      tier: String(tier),
-      amount: payment.amount,
-      endDate,
-      updatedAt: new Date(),
-      status: 'active'
-    }
-  });
-
-  await prisma.payment.update({
-    where: { id: payment.id },
-    data: {
-      subscriptionId: subscription.id,
-      description: `${String(tier).toUpperCase()} Membership - ${billingPeriod} (Mobile Money)`
-    }
-  });
-
-  // Assign a permanent MISA member number on first activation (idempotent)
-  const existingMN = await prisma.user.findUnique({ where: { id: String(userId) }, select: { memberNumber: true } });
-  let memberNumberToSet = existingMN?.memberNumber || undefined;
-  if (!memberNumberToSet) {
-    const mnYear = new Date().getFullYear();
-    const mnCount = await prisma.user.count({ where: { memberNumber: { startsWith: `MZ-${mnYear}-` } } });
-    memberNumberToSet = `MZ-${mnYear}-${String(mnCount + 1).padStart(4, '0')}`;
+  // One transaction. The PrimePay callback and the status poll can both arrive for the same payment: the payment row
+  // is claimed (subscriptionId set only while it is still empty), so exactly one of them creates the membership and the
+  // other rolls back without changing anything.
+  const ALREADY = 'payment-already-activated';
+  let done: { subscription: { id: string; endDate: Date }; memberNumber: string } | null = null;
+  try {
+    done = await withReceiptRetry(async (tx) => {
+      const subscriptionId = uuidv4();
+      const subscription = await tx.subscription.create({
+        data: { id: subscriptionId, userId: String(userId), tier: String(tier), amount: payment.amount, endDate, updatedAt: new Date(), status: 'active' },
+      });
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, subscriptionId: null },
+        data: { subscriptionId, description: `${String(tier).toUpperCase()} Membership - ${billingPeriod} (Mobile Money)` },
+      });
+      if (claimed.count === 0) throw new Error(ALREADY);
+      await tx.subscription.updateMany({
+        where: { userId: String(userId), status: 'active', id: { not: subscriptionId } },
+        data: { status: 'cancelled' },
+      });
+      const current = await tx.user.findUnique({ where: { id: String(userId) }, select: { memberNumber: true } });
+      const memberNumber = await assignMemberNumberTx(tx, String(userId), current?.memberNumber ?? null);
+      await tx.user.update({ where: { id: String(userId) }, data: { membershipTier: String(tier), membershipStatus: 'active' } });
+      return { subscription, memberNumber };
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === ALREADY) return null;
+    throw err;
   }
-  await prisma.user.update({
-    where: { id: String(userId) },
-    data: {
-      membershipTier: String(tier),
-      membershipStatus: 'active',
-      ...(memberNumberToSet ? { memberNumber: memberNumberToSet } : {})
-    }
-  });
+  const subscription = done!.subscription;
+  const memberNumberToSet = done!.memberNumber;
 
   await upsertMembershipCertificate(String(userId), subscription.endDate);
 
-  // Payment receipt / activation email (non-blocking; skipped if SMTP not configured)
+  // Payment receipt / activation email (non-blocking; skipped if SMTP not configured). Sent only after the commit.
   try {
     const m = await prisma.user.findUnique({ where: { id: String(userId) }, select: { email: true, firstName: true, lastName: true } });
     if (m?.email) {
@@ -1232,7 +1221,26 @@ app.post('/api/members', requireAdmin, async (req, res) => {
       if (!isNaN(dob.getTime())) data.dateOfBirth = dob;
     }
 
-    const newMember = await prisma.user.create({ data: data as Prisma.userCreateInput });
+    // The account and its first (complimentary) subscription are created together or not at all.
+    const newMember = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({ data: data as Prisma.userCreateInput });
+      if (created.membershipTier) {
+        const endDate = new Date();
+        endDate.setFullYear(endDate.getFullYear() + 1);
+        await tx.subscription.create({
+          data: {
+            id: uuidv4(),
+            userId: created.id,
+            tier: created.membershipTier,
+            amount: 0, // added by an administrator without a payment (logged below as complimentary)
+            endDate,
+            updatedAt: new Date(),
+            status: 'active'
+          }
+        });
+      }
+      return created;
+    });
     
     // Log the action
     await logAction({
@@ -1249,23 +1257,8 @@ app.post('/api/members', requireAdmin, async (req, res) => {
       severity: 'info'
     });
     
-    // Also create an initial subscription for manually added members
+    // The initial complimentary subscription was created in the same transaction as the account (above).
     if (newMember.membershipTier) {
-      const endDate = new Date();
-      endDate.setFullYear(endDate.getFullYear() + 1);
-
-      await prisma.subscription.create({
-        data: {
-          id: uuidv4(),
-          userId: newMember.id,
-          tier: newMember.membershipTier,
-          amount: 0, // Admin created might be complimentary or paid offline
-          endDate,
-          updatedAt: new Date(),
-          status: 'active'
-        }
-      });
-
       await logAction({
         action: 'subscription.complimentary',
         category: 'subscription',
@@ -1290,7 +1283,8 @@ app.post('/api/members', requireAdmin, async (req, res) => {
     }
     res.json({ ...publicUser(newMember), inviteSent });
   } catch (err) {
-    console.error('POST /api/members failed. Body was:', JSON.stringify(req.body), 'Error:', err);
+    // Never write the submitted body to the logs: it holds personal data (NRC, phone, address).
+    console.error('POST /api/members failed:', err instanceof Error ? err.message : err);
     // Duplicate email is the common case: this person already has an account (often from
     // self-registering earlier). Give the admin a clear, actionable message instead of a
     // raw database error.
@@ -1781,74 +1775,81 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
     appBody.userId = applicantId;
     if (!actorIsAdmin) appBody.status = 'submitted';
 
-    // When MISA asked for more information, the member's corrected submission UPDATES that same
-    // application (instead of piling up a duplicate that admins would have to reconcile).
-    const awaitingInfo = await prisma.registrationapplication.findFirst({
-      where: { userId: applicantId, status: 'requires_info' },
+    // A second submit (double click, two tabs, a retried request) must not create a second application.
+    const open = await prisma.registrationapplication.findFirst({
+      where: { userId: applicantId, status: { in: ['submitted', 'under_review', 'approved'] } },
       orderBy: { submittedAt: 'desc' },
     });
-    const priorApplications = await prisma.registrationapplication.count({ where: { userId: applicantId } });
+    if (open) {
+      if (open.status === 'approved') return res.status(409).json({ error: 'This membership application has already been approved.' });
+      return res.json(open); // idempotent: the application that is already waiting
+    }
 
-    const newApp = awaitingInfo
-      ? await prisma.registrationapplication.update({
-          where: { id: awaitingInfo.id },
-          data: { ...appBody, status: 'submitted', submittedAt: new Date() },
-        })
-      : await prisma.registrationapplication.create({
-          data: { id: uuidv4(), ...appBody },
-        });
+    // Sync submitted KYC details onto the APPLICANT's user record (for an admin submitting on someone's behalf this
+    // used to be the admin's own record) so the profile and the admin's member view show the data immediately.
+    const b = req.body as Record<string, any>;
+    const userFields: Record<string, any> = {};
+    const copy = (k: string, v: any) => { if (v !== undefined && v !== null && v !== '') userFields[k] = v; };
+    copy('phone', b.phone);
+    copy('gender', b.gender);
+    copy('nrcNumber', b.nrcNumber);
+    if (b.dateOfBirth) userFields.dateOfBirth = new Date(b.dateOfBirth);
+    copy('employmentStatus', b.employmentStatus);
+    copy('currentEmployer', b.currentEmployer);
+    copy('employerAddress', b.employerAddress);
+    copy('jobTitle', b.jobTitle);
+    copy('dutyStation', b.dutyStation);
+    copy('areasOfSpecialization', b.areasOfSpecialization);
+    copy('professionalQualifications', b.professionalQualifications);
+    copy('supervisorName', b.supervisorName);
+    copy('supervisorPosition', b.supervisorPosition);
+    copy('supervisorPhone', b.supervisorPhone);
+    copy('supervisorEmail', b.supervisorEmail);
+    copy('emergencyContactName', b.emergencyContactName);
+    copy('emergencyContactPhone', b.emergencyContactPhone);
+    copy('preferredCommunication', b.preferredCommunication);
+    copy('province', b.province);
+    copy('district', b.district);
+    // institutional
+    copy('organization', b.organization);
+    copy('organizationType', b.organizationType);
+    copy('ownership', b.ownership);
+    copy('address', b.location || b.postalAddress);
+    copy('city', b.location);
+    copy('contactPerson', b.contactPerson);
+    copy('website', b.website);
+    if (userFields.dateOfBirth && isNaN(new Date(userFields.dateOfBirth).getTime())) delete userFields.dateOfBirth;
+    // The member's own status moves to "submitted" with the application, so the two can never disagree.
+    if (!actorIsAdmin) userFields.registrationStatus = 'submitted';
 
-    // Welcome email on the first submission only (non-blocking; skipped if SMTP is not configured).
-    if (!awaitingInfo && priorApplications === 0) {
+    // One transaction: the application and the applicant's record change together or not at all.
+    // When MISA asked for more information, the corrected submission UPDATES that same application.
+    const { newApp, firstSubmission } = await prisma.$transaction(async (tx) => {
+      const awaitingInfo = await tx.registrationapplication.findFirst({
+        where: { userId: applicantId, status: 'requires_info' },
+        orderBy: { submittedAt: 'desc' },
+      });
+      const priorApplications = await tx.registrationapplication.count({ where: { userId: applicantId } });
+      const saved = awaitingInfo
+        ? await tx.registrationapplication.update({
+            where: { id: awaitingInfo.id },
+            data: { ...appBody, status: 'submitted', submittedAt: new Date() },
+          })
+        : await tx.registrationapplication.create({
+            data: { id: uuidv4(), ...appBody },
+          });
+      if (Object.keys(userFields).length) {
+        await tx.user.update({ where: { id: applicantId }, data: userFields });
+      }
+      return { newApp: saved, firstSubmission: !awaitingInfo && priorApplications === 0 };
+    });
+
+    // Welcome email on the first submission only, after the commit (non-blocking; skipped if SMTP is not configured).
+    if (firstSubmission) {
       try {
         const who = await prisma.user.findUnique({ where: { id: applicantId }, select: { firstName: true, email: true } });
         if (who) { const w = welcomeEmail(who.firstName); sendEmail(who.email, w.subject, w.html).catch(() => {}); }
       } catch { /* never block a submission on email */ }
-    }
-
-    // Sync submitted KYC details onto the user record so the member's profile and the
-    // admin's member view show the data immediately (previously only copied on approval).
-    try {
-      const requester = (req as any).user;
-      const syncUserId = requester?.id;
-      if (syncUserId) {
-        const b = req.body as Record<string, any>;
-        const userFields: Record<string, any> = {};
-        const copy = (k: string, v: any) => { if (v !== undefined && v !== null && v !== '') userFields[k] = v; };
-        copy('phone', b.phone);
-        copy('gender', b.gender);
-        copy('nrcNumber', b.nrcNumber);
-        if (b.dateOfBirth) userFields.dateOfBirth = new Date(b.dateOfBirth);
-        copy('employmentStatus', b.employmentStatus);
-        copy('currentEmployer', b.currentEmployer);
-        copy('employerAddress', b.employerAddress);
-        copy('jobTitle', b.jobTitle);
-        copy('dutyStation', b.dutyStation);
-        copy('areasOfSpecialization', b.areasOfSpecialization);
-        copy('professionalQualifications', b.professionalQualifications);
-        copy('supervisorName', b.supervisorName);
-        copy('supervisorPosition', b.supervisorPosition);
-        copy('supervisorPhone', b.supervisorPhone);
-        copy('supervisorEmail', b.supervisorEmail);
-        copy('emergencyContactName', b.emergencyContactName);
-        copy('emergencyContactPhone', b.emergencyContactPhone);
-        copy('preferredCommunication', b.preferredCommunication);
-        copy('province', b.province);
-        copy('district', b.district);
-        // institutional
-        copy('organization', b.organization);
-        copy('organizationType', b.organizationType);
-        copy('ownership', b.ownership);
-        copy('address', b.location || b.postalAddress);
-        copy('city', b.location);
-        copy('contactPerson', b.contactPerson);
-        copy('website', b.website);
-        if (Object.keys(userFields).length) {
-          await prisma.user.update({ where: { id: syncUserId }, data: userFields });
-        }
-      }
-    } catch (syncErr) {
-      console.error('[applications] user profile sync failed (non-blocking):', syncErr);
     }
 
     await logAction({
@@ -1889,94 +1890,97 @@ app.put('/api/applications/:id', requireAdmin, async (req, res) => {
 // Specific Approvals API
 app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
   try {
-    const appRecord = await prisma.registrationapplication.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'approved',
-        approvedAt: new Date(),
-        approvedBy: actorOf(req).userId,
-        notes: req.body.notes
-      }
-    });
-
-    // If a user with this email already exists (self-registered), just approve them
-    // instead of trying to create a duplicate account
-    const existingUser = await prisma.user.findUnique({ where: { email: appRecord.email } });
-
-    let memberRecord;
-    if (existingUser) {
-      memberRecord = await prisma.user.update({
-        where: { id: existingUser.id },
-        data: {
-          registrationStatus: 'approved',
-          approvalDate: new Date(),
-          approvedBy: actorOf(req).userId,
-          // Update with any richer KYC data from the application
-          firstName: appRecord.firstName,
-          lastName: appRecord.lastName,
-          phone: appRecord.phone ?? existingUser.phone,
-          address: appRecord.address ?? existingUser.address,
-          city: appRecord.city ?? existingUser.city,
-          country: appRecord.country ?? existingUser.country,
-          postalCode: appRecord.postalCode ?? existingUser.postalCode,
-          organization: appRecord.organization ?? existingUser.organization,
-          jobTitle: appRecord.jobTitle ?? existingUser.jobTitle,
-          dateOfBirth: appRecord.dateOfBirth ?? existingUser.dateOfBirth,
-          membershipTier: appRecord.membershipTier,
-          membershipCategory: appRecord.membershipCategory,
-          gender: appRecord.gender ?? existingUser.gender,
-          nrcNumber: appRecord.nrcNumber ?? existingUser.nrcNumber,
-          currentEmployer: appRecord.currentEmployer ?? existingUser.currentEmployer,
-          supervisorName: appRecord.supervisorName ?? existingUser.supervisorName,
-          supervisorEmail: appRecord.supervisorEmail ?? existingUser.supervisorEmail,
-          ownership: appRecord.ownership ?? existingUser.ownership,
-          organizationType: appRecord.organizationType ?? existingUser.organizationType,
-          contactPerson: appRecord.contactPerson ?? existingUser.contactPerson,
-        }
+    const actor = actorOf(req);
+    const now = new Date();
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes : undefined;
+    // One transaction: the application, the member account and the link between them change together or not at all.
+    // The status guard makes approval happen exactly once: a second click or a second admin gets 409, never a
+    // second account or a second membership.
+    const { appRecord, memberRecord, newAccount } = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.registrationapplication.updateMany({
+        where: { id: req.params.id, status: { in: ['submitted', 'under_review'] } },
+        data: { status: 'approved', approvedAt: now, approvedBy: actor.userId, ...(notes !== undefined ? { notes } : {}) },
       });
-      // Link application to the existing user if not already linked
-      if (!appRecord.userId) {
-        await prisma.registrationapplication.update({
-          where: { id: req.params.id },
-          data: { userId: existingUser.id }
-        });
+      if (claimed.count === 0) {
+        const current = await tx.registrationapplication.findUnique({ where: { id: req.params.id }, select: { status: true } });
+        if (!current) throw new ApiError(404, 'Application not found');
+        throw new ApiError(409, `This application is ${current.status.replace('_', ' ')} and cannot be approved.`);
       }
-    } else {
-      // No account yet — create a new user (e.g. paper applications)
-      memberRecord = await prisma.user.create({
+      const app = await tx.registrationapplication.findUniqueOrThrow({ where: { id: req.params.id } });
+      // The applicant's own account (linked id first, then the same email); paper applications have none yet.
+      const existingUser = (app.userId ? await tx.user.findUnique({ where: { id: app.userId } }) : null)
+        ?? await tx.user.findUnique({ where: { email: app.email } });
+
+      if (existingUser) {
+        const member = await tx.user.update({
+          where: { id: existingUser.id },
+          data: {
+            registrationStatus: 'approved',
+            approvalDate: now,
+            approvedBy: actor.userId,
+            // Update with any richer KYC data from the application
+            firstName: app.firstName,
+            lastName: app.lastName,
+            phone: app.phone ?? existingUser.phone,
+            address: app.address ?? existingUser.address,
+            city: app.city ?? existingUser.city,
+            country: app.country ?? existingUser.country,
+            postalCode: app.postalCode ?? existingUser.postalCode,
+            organization: app.organization ?? existingUser.organization,
+            jobTitle: app.jobTitle ?? existingUser.jobTitle,
+            dateOfBirth: app.dateOfBirth ?? existingUser.dateOfBirth,
+            membershipTier: app.membershipTier,
+            membershipCategory: app.membershipCategory,
+            gender: app.gender ?? existingUser.gender,
+            nrcNumber: app.nrcNumber ?? existingUser.nrcNumber,
+            currentEmployer: app.currentEmployer ?? existingUser.currentEmployer,
+            supervisorName: app.supervisorName ?? existingUser.supervisorName,
+            supervisorEmail: app.supervisorEmail ?? existingUser.supervisorEmail,
+            ownership: app.ownership ?? existingUser.ownership,
+            organizationType: app.organizationType ?? existingUser.organizationType,
+            contactPerson: app.contactPerson ?? existingUser.contactPerson,
+          }
+        });
+        const linked = app.userId ? app : await tx.registrationapplication.update({ where: { id: app.id }, data: { userId: existingUser.id } });
+        return { appRecord: linked, memberRecord: member, newAccount: false };
+      }
+      // No account yet (e.g. a paper application): create one. It has no password; an invite is emailed below.
+      const member = await tx.user.create({
         data: {
           id: uuidv4(),
-          email: appRecord.email,
-          firstName: appRecord.firstName,
-          lastName: appRecord.lastName,
+          email: app.email,
+          firstName: app.firstName,
+          lastName: app.lastName,
           role: 'member',
           membershipStatus: 'pending',
-          membershipTier: appRecord.membershipTier,
-          membershipCategory: appRecord.membershipCategory,
-          phone: appRecord.phone,
-          address: appRecord.address,
-          city: appRecord.city,
-          country: appRecord.country,
-          postalCode: appRecord.postalCode,
-          organization: appRecord.organization,
-          jobTitle: appRecord.jobTitle,
-          dateOfBirth: appRecord.dateOfBirth,
+          membershipTier: app.membershipTier,
+          membershipCategory: app.membershipCategory,
+          phone: app.phone,
+          address: app.address,
+          city: app.city,
+          country: app.country,
+          postalCode: app.postalCode,
+          organization: app.organization,
+          jobTitle: app.jobTitle,
+          dateOfBirth: app.dateOfBirth,
           registrationStatus: 'approved',
-          registrationDate: appRecord.submittedAt,
-          approvalDate: appRecord.approvedAt,
-          approvedBy: appRecord.approvedBy,
+          registrationDate: app.submittedAt,
+          approvalDate: now,
+          approvedBy: actor.userId,
         }
       });
-    }
+      const linked = await tx.registrationapplication.update({ where: { id: app.id }, data: { userId: member.id } });
+      return { appRecord: linked, memberRecord: member, newAccount: true };
+    });
 
     await logAction({
       action: 'member.approve',
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
       category: 'member',
-      userId: actorOf(req).userId,
-      userName: 'Administrator',
-      userEmail: actorOf(req).userEmail,
+      userId: actor.userId,
+      userName: actor.userName,
+      userEmail: actor.userEmail,
       userRole: 'admin',
       targetId: memberRecord.id,
       targetType: 'member',
@@ -1987,34 +1991,48 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
     });
 
     // A registration payment finance confirmed before approval was held; approval starts the membership.
-    try { await activateHeldRegistrationPayment(memberRecord.id, actorOf(req).userId); } catch (e) { console.error('Held payment activation failed', e); }
+    // (Its own transaction; it runs once because approval itself can only happen once.)
+    let applied: Awaited<ReturnType<typeof activateHeldRegistrationPayment>> = null;
+    try { applied = await activateHeldRegistrationPayment(memberRecord.id, actor.userId); } catch (e) { console.error('Held payment activation failed', e); }
 
-    res.json({ application: appRecord, user: memberRecord });
+    // E-mails only after everything is saved.
+    const active = !!applied && !applied.held;
+    const mail = applicationApprovedEmail(`${memberRecord.firstName} ${memberRecord.lastName}`.trim(), { active, memberNumber: applied?.memberNumber ?? null, newAccount });
+    sendEmail(memberRecord.email, mail.subject, mail.html).catch(() => {});
+    if (newAccount) {
+      try { await sendSetPasswordInvite(memberRecord); } catch (e) { console.error('Invite email failed for approved applicant:', e); }
+    }
+
+    res.json({ application: appRecord, user: publicUser(memberRecord) });
   } catch (err) {
-    res.status(500).json({ error: publicError(err) });
+    sendApiError(res, err);
   }
 });
 
 // Admin opens an application to review it: set under_review, sync the user, notify them.
 app.post('/api/applications/:id/under-review', requireAdmin, async (req, res) => {
   try {
-    const application = await prisma.registrationapplication.update({
-      where: { id: req.params.id },
-      data: { status: 'under_review', reviewedAt: new Date() },
-    });
-    if (application.userId) {
-      await prisma.user.update({
-        where: { id: application.userId },
-        data: { registrationStatus: 'under_review' },
+    // Only a newly submitted application moves to Under Review. Opening one that is already being reviewed (or was
+    // decided) changes nothing and sends no second e-mail. Application and member status change together.
+    const moved = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.registrationapplication.updateMany({
+        where: { id: req.params.id, status: 'submitted' },
+        data: { status: 'under_review', reviewedAt: new Date() },
       });
+      const application = await tx.registrationapplication.findUnique({ where: { id: req.params.id } });
+      if (!application) throw new ApiError(404, 'Application not found');
+      if (claimed.count > 0 && application.userId) {
+        await tx.user.update({ where: { id: application.userId }, data: { registrationStatus: 'under_review' } });
+      }
+      return { application, changed: claimed.count > 0 };
+    });
+    if (moved.changed && moved.application.email) {
+      const e = applicationUnderReviewEmail(`${moved.application.firstName} ${moved.application.lastName}`);
+      sendEmail(moved.application.email, e.subject, e.html).catch(() => {});
     }
-    if (application.email) {
-      const e = applicationUnderReviewEmail(`${application.firstName} ${application.lastName}`);
-      sendEmail(application.email, e.subject, e.html).catch(() => {});
-    }
-    res.json(application);
+    res.json(moved.application);
   } catch (err) {
-    res.status(500).json({ error: publicError(err) });
+    sendApiError(res, err);
   }
 });
 
@@ -2101,81 +2119,112 @@ app.post('/api/applications/:id/request-info', requireAdmin, async (req, res) =>
   try {
     const { notes } = req.body as { notes?: string };
     if (!notes || !notes.trim()) return res.status(400).json({ error: 'notes are required' });
-    const application = await prisma.registrationapplication.update({
-      where: { id: req.params.id },
-      data: { status: 'requires_info', notes: notes.trim() },
-    });
-    // Sync the member's user record so their dashboard reflects the request.
-    if (application.userId) {
-      await prisma.user.update({
-        where: { id: application.userId },
-        data: { registrationStatus: 'requires_info' },
+    // Application and member status change together; only an application still waiting for a decision qualifies.
+    const application = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.registrationapplication.updateMany({
+        where: { id: req.params.id, status: { in: ['submitted', 'under_review'] } },
+        data: { status: 'requires_info', notes: notes.trim() },
       });
+      const app = await tx.registrationapplication.findUnique({ where: { id: req.params.id } });
+      if (!app) throw new ApiError(404, 'Application not found');
+      if (claimed.count === 0) throw new ApiError(409, `This application is ${app.status.replace('_', ' ')}; more information can only be requested while it is waiting for a decision.`);
+      if (app.userId) await tx.user.update({ where: { id: app.userId }, data: { registrationStatus: 'requires_info' } });
+      return app;
+    });
+    if (application.userId) {
       const member = await prisma.user.findUnique({ where: { id: application.userId }, select: { email: true, firstName: true, lastName: true } });
       if (member?.email) { const e = infoRequestedEmail(`${member.firstName} ${member.lastName}`, notes.trim()); sendEmail(member.email, e.subject, e.html).catch(() => {}); }
     }
     res.json(application);
   } catch (err) {
-    res.status(500).json({ error: publicError(err) });
+    sendApiError(res, err);
   }
 });
 
 app.post('/api/applications/:id/reject', requireAdmin, async (req, res) => {
   try {
-    const updated = await prisma.registrationapplication.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'rejected',
-        rejectedAt: new Date(),
-        rejectedBy: actorOf(req).userId,
-        rejectionReason: req.body.rejectionReason,
-        notes: req.body.notes
-      }
+    const actor = actorOf(req);
+    const reason = typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason.trim() : '';
+    if (!reason) return res.status(400).json({ error: 'A reason is required. It is sent to the applicant.' });
+    // Application and member status change together, once (an approved application cannot be rejected here).
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.registrationapplication.updateMany({
+        where: { id: req.params.id, status: { in: ['submitted', 'under_review', 'requires_info'] } },
+        data: {
+          status: 'rejected',
+          rejectedAt: new Date(),
+          rejectedBy: actor.userId,
+          rejectionReason: reason,
+          ...(typeof req.body?.notes === 'string' ? { notes: req.body.notes } : {}),
+        },
+      });
+      const app = await tx.registrationapplication.findUnique({ where: { id: req.params.id } });
+      if (!app) throw new ApiError(404, 'Application not found');
+      if (claimed.count === 0) throw new ApiError(409, `This application is ${app.status.replace('_', ' ')} and cannot be rejected.`);
+      // The member's dashboard used to keep showing "under review" after a rejection.
+      if (app.userId) await tx.user.update({ where: { id: app.userId }, data: { registrationStatus: 'rejected' } });
+      return app;
     });
 
     await logAction({
       action: 'member.reject',
       category: 'member',
-      userId: actorOf(req).userId,
-      userName: actorOf(req).userName,
-      userEmail: actorOf(req).userEmail,
+      userId: actor.userId,
+      userName: actor.userName,
+      userEmail: actor.userEmail,
       userRole: 'admin',
       targetId: req.params.id,
       targetType: 'application',
       targetName: `${updated.firstName} ${updated.lastName}`,
-      description: `Rejected membership application for ${updated.firstName} ${updated.lastName}. Reason: ${req.body.rejectionReason}`,
-      metadata: { reason: req.body.rejectionReason },
+      description: `Rejected membership application for ${updated.firstName} ${updated.lastName}. Reason: ${reason}`,
+      metadata: { reason },
       severity: 'warning'
     });
 
+    // The rejection e-mail existed but was never sent.
+    const to = updated.userId ? (await prisma.user.findUnique({ where: { id: updated.userId }, select: { email: true } }))?.email || updated.email : updated.email;
+    if (to) { const e = applicationRejectedEmail(`${updated.firstName} ${updated.lastName}`.trim(), reason); sendEmail(to, e.subject, e.html).catch(() => {}); }
+
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: publicError(err) });
+    sendApiError(res, err);
   }
 });
 
 app.post('/api/applications/:id/reactivate', requireAdmin, async (req, res) => {
   try {
-    // Check if it's already rejected
-    const application = await prisma.registrationapplication.findUnique({
-      where: { id: req.params.id }
+    // A rejected application goes back to Under Review; the member's status follows in the same transaction.
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.registrationapplication.updateMany({
+        where: { id: req.params.id, status: 'rejected' },
+        data: {
+          status: 'under_review',
+          rejectionReason: null, // Clear rejection reason
+          rejectedAt: null,
+          rejectedBy: null,
+          reviewedAt: new Date(),
+          ...(typeof req.body?.notes === 'string' && req.body.notes.trim() ? { notes: req.body.notes } : {}),
+        },
+      });
+      if (claimed.count === 0) throw new ApiError(400, 'Only rejected applications can be reactivated');
+      const app = await tx.registrationapplication.findUniqueOrThrow({ where: { id: req.params.id } });
+      if (app.userId) await tx.user.update({ where: { id: app.userId }, data: { registrationStatus: 'under_review' } });
+      return app;
     });
-    
-    if (!application || application.status !== 'rejected') {
-      return res.status(400).json({ error: 'Only rejected applications can be reactivated' });
+    await logAction({
+      action: 'member.reactivate', category: 'member',
+      userId: actorOf(req).userId, userName: actorOf(req).userName, userEmail: actorOf(req).userEmail, userRole: 'admin',
+      targetId: updated.id, targetType: 'application', targetName: `${updated.firstName} ${updated.lastName}`,
+      description: `Reopened the rejected application of ${updated.firstName} ${updated.lastName} for review`,
+      severity: 'info',
+    });
+    if (updated.email) {
+      const e = applicationUnderReviewEmail(`${updated.firstName} ${updated.lastName}`);
+      sendEmail(updated.email, e.subject, e.html).catch(() => {});
     }
-
-    const updated = await prisma.registrationapplication.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'under_review',
-        rejectionReason: null, // Clear rejection reason
-        notes: req.body.notes || application.notes
-      }
-    });
     res.json(updated);
   } catch (err) {
-    res.status(500).json({ error: publicError(err) });
+    sendApiError(res, err);
   }
 });
 
@@ -2568,41 +2617,41 @@ app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) 
     const member = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, membershipTier: true, firstName: true, lastName: true } });
     if (!member) return res.status(404).json({ error: 'Member not found' });
 
-    const existing = await prisma.subscription.findFirst({
-      where: { userId, status: 'active' },
-      orderBy: { createdAt: 'desc' },
+    const tierForNew = String(tier || member.membershipTier || '').trim();
+    const hasActive = await prisma.subscription.count({ where: { userId, status: 'active' } });
+    if (!hasActive && !tierForNew) return res.status(400).json({ error: 'This member has no tier yet. Choose a tier.' });
+
+    // One transaction: the subscription, the member's status and member number change together or not at all.
+    const subscription = await withReceiptRetry(async (tx) => {
+      const existing = await tx.subscription.findFirst({
+        where: { userId, status: 'active' },
+        orderBy: { createdAt: 'desc' },
+      });
+      let sub;
+      if (existing) {
+        sub = await tx.subscription.update({
+          where: { id: existing.id },
+          data: { endDate: newEnd, updatedAt: new Date() },
+        });
+      } else {
+        sub = await tx.subscription.create({
+          data: {
+            id: uuidv4(),
+            userId,
+            tier: tierForNew,
+            amount: 0,
+            endDate: newEnd,
+            updatedAt: new Date(),
+            status: 'active',
+          },
+        });
+        await tx.user.update({ where: { id: userId }, data: { membershipStatus: 'active' } });
+      }
+      // Permanent MISA member number on activation (idempotent), same rule as the payment path.
+      const current = await tx.user.findUnique({ where: { id: userId }, select: { memberNumber: true } });
+      await assignMemberNumberTx(tx, userId, current?.memberNumber ?? null);
+      return sub;
     });
-
-    let subscription;
-    if (existing) {
-      subscription = await prisma.subscription.update({
-        where: { id: existing.id },
-        data: { endDate: newEnd, updatedAt: new Date() },
-      });
-    } else {
-      subscription = await prisma.subscription.create({
-        data: {
-          id: uuidv4(),
-          userId,
-          tier: String(tier || member.membershipTier || 'bronze'),
-          amount: 0,
-          endDate: newEnd,
-          updatedAt: new Date(),
-          status: 'active',
-        },
-      });
-      await prisma.user.update({ where: { id: userId }, data: { membershipStatus: 'active' } });
-    }
-
-    // Assign a permanent MISA member number on activation (idempotent) — same as the
-    // payment path, so offline-activated members also get their MZ number, not 'Pending'.
-    const existingMN = await prisma.user.findUnique({ where: { id: userId }, select: { memberNumber: true } });
-    if (!existingMN?.memberNumber) {
-      const mnYear = new Date().getFullYear();
-      const mnCount = await prisma.user.count({ where: { memberNumber: { startsWith: `MZ-${mnYear}-` } } });
-      const memberNumberToSet = `MZ-${mnYear}-${String(mnCount + 1).padStart(4, '0')}`;
-      await prisma.user.update({ where: { id: userId }, data: { memberNumber: memberNumberToSet } });
-    }
     await upsertMembershipCertificate(userId, newEnd);
 
     await logAction({
@@ -2647,39 +2696,40 @@ app.post('/api/subscriptions', requireAdmin, async (req, res) => {
     }
     // (No "already active" conflict check for admin overrides: the admin is deliberately
     // replacing the current subscription.)
-    
-    // Deactivate current active subscriptions
-    await prisma.subscription.updateMany({
-      where: { userId, status: 'active' },
-      data: { status: 'cancelled' }
-    });
+    const parsedAmount = Number.parseFloat(String(amount));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) return res.status(400).json({ error: 'Invalid amount' });
 
     const endDate = new Date();
     if (billingPeriod === 'monthly') endDate.setMonth(endDate.getMonth() + 1);
     else endDate.setFullYear(endDate.getFullYear() + 1);
 
-    const subscription = await prisma.subscription.create({
-      data: {
-        id: uuidv4(),
-        userId,
-        tier,
-        amount: parseFloat(amount),
-        endDate,
-        updatedAt: new Date(),
-        status: 'active'
-      }
-    });
-
+    // One transaction: the old subscription is cancelled, the new one created and the member updated together.
     // An administrator's tier change is NOT a payment, and administrators cannot record payments (see above).
-
-    // Update user tier (and category, when the admin supplied a valid one)
-    await prisma.user.update({
-      where: { id: userId },
-      data: {
-        membershipTier: tier,
-        membershipStatus: 'active',
-        ...(newCategory ? { membershipCategory: newCategory } : {})
-      }
+    const subscription = await prisma.$transaction(async (tx) => {
+      await tx.subscription.updateMany({
+        where: { userId, status: 'active' },
+        data: { status: 'cancelled' }
+      });
+      const created = await tx.subscription.create({
+        data: {
+          id: uuidv4(),
+          userId,
+          tier,
+          amount: parsedAmount,
+          endDate,
+          updatedAt: new Date(),
+          status: 'active'
+        }
+      });
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          membershipTier: tier,
+          membershipStatus: 'active',
+          ...(newCategory ? { membershipCategory: newCategory } : {})
+        }
+      });
+      return created;
     });
 
     await upsertMembershipCertificate(userId, subscription.endDate);
@@ -2890,14 +2940,15 @@ const feeDueForUser = async (u: { membershipTier: string | null; isAssociate: bo
   return cfg ? feeDue(cfg.price, !!u.isAssociate) : null;
 };
 
-// Run a transaction, retrying when two receipts were issued at the same moment (the receipt number is unique).
+// Run a transaction, retrying when two receipts or two member numbers were issued at the same moment (both are
+// unique). The whole transaction is rolled back and run again, so nothing is half-written.
 const withReceiptRetry = async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
   for (let attempt = 0; ; attempt++) {
     try {
       return await prisma.$transaction(work);
     } catch (err) {
       const target = uniqueTarget(err);
-      if (target && /receipt/i.test(target) && attempt < 3) continue;
+      if (target && /receipt|memberNumber/i.test(target) && attempt < 3) continue;
       throw err;
     }
   }
@@ -4619,17 +4670,47 @@ app.delete('/api/audit', requireAdmin, (_req, res) => {
 // Once a day: a member gets ONE email when their membership has 30 days or less left, and one more at
 // 7 days or less. `renewalReminderStage` on the subscription remembers what was sent, so restarting the
 // server never repeats an email. Skipped when email is not configured, and for members who already renewed.
-const RENEWAL_STAGES = [{ stage: 2, days: 7 }, { stage: 1, days: 30 }]; // 7-day pass first
+// Reminder schedule (MISA, 10 Dec 2026): one reminder 7 days before the end date, and one "expired" e-mail on the day
+// a membership lapses without a renewal. renewalReminderStage on the subscription records what was sent:
+// 0 = nothing, 1 = (old 30-day reminder, no longer sent), 2 = 7-day reminder, 3 = expired notice.
+// A renewal resets it to 0 (paymentService.applyPaymentToMembership).
+const RENEWAL_STAGES = [{ stage: 2, days: 7 }];
+const EXPIRED_STAGE = 3;
+const EXPIRED_NOTICE_WINDOW_DAYS = 7; // never e-mail about memberships that ended long ago (e.g. a restored database)
+
+// Claim, then send: the stage is raised atomically BEFORE the e-mail goes out, so two runs (or two servers) can never
+// send the same reminder twice. If sending fails the claim is undone and the next daily run tries again.
+const sendSubscriptionNotice = async (
+  sub: { id: string; renewalReminderStage: number; user: { email: string } },
+  stage: number,
+  mail: { subject: string; html: string },
+): Promise<boolean> => {
+  const claimed = await prisma.subscription.updateMany({ where: { id: sub.id, renewalReminderStage: { lt: stage } }, data: { renewalReminderStage: stage } });
+  if (claimed.count === 0) return false;
+  const r = await sendEmail(sub.user.email, mail.subject, mail.html);
+  if (!r.sent) {
+    await prisma.subscription.updateMany({ where: { id: sub.id, renewalReminderStage: stage }, data: { renewalReminderStage: sub.renewalReminderStage } });
+    return false;
+  }
+  return true;
+};
+
 const runRenewalReminders = async () => {
   if (!isEmailConfigured()) return;
   try {
     let sent = 0;
+    const DAY = 24 * 60 * 60 * 1000;
+    const hasLaterMembership = async (userId: string, endDate: Date) => !!(await prisma.subscription.findFirst({
+      where: { userId, status: 'active', endDate: { gt: endDate } },
+      select: { id: true },
+    }));
+
     for (const { stage, days } of RENEWAL_STAGES) {
       const now = new Date();
       const due = await prisma.subscription.findMany({
         where: {
           status: 'active',
-          endDate: { gt: now, lte: new Date(now.getTime() + days * 24 * 60 * 60 * 1000) },
+          endDate: { gt: now, lte: new Date(now.getTime() + days * DAY) },
           renewalReminderStage: { lt: stage },
         },
         include: { user: { select: { firstName: true, lastName: true, email: true, membershipStatus: true } } },
@@ -4638,23 +4719,37 @@ const runRenewalReminders = async () => {
       for (const sub of due) {
         if (sub.user.membershipStatus === 'suspended') continue;
         // Already renewed? A later active subscription means there is nothing to remind about.
-        const renewed = await prisma.subscription.findFirst({
-          where: { userId: sub.userId, status: 'active', endDate: { gt: sub.endDate } },
-          select: { id: true },
-        });
-        if (renewed) {
-          await prisma.subscription.update({ where: { id: sub.id }, data: { renewalReminderStage: stage } });
+        if (await hasLaterMembership(sub.userId, sub.endDate)) {
+          await prisma.subscription.updateMany({ where: { id: sub.id, renewalReminderStage: { lt: stage } }, data: { renewalReminderStage: stage } });
           continue;
         }
-        const daysLeft = Math.max(1, Math.ceil((sub.endDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
-        const e = renewalReminderEmail(`${sub.user.firstName} ${sub.user.lastName}`, daysLeft, sub.endDate, `${APP_BASE_URL}/dashboard`);
-        const r = await sendEmail(sub.user.email, e.subject, e.html);
-        if (r.sent) {
-          await prisma.subscription.update({ where: { id: sub.id }, data: { renewalReminderStage: stage } });
-          sent++;
-        }
+        const daysLeft = Math.max(1, Math.ceil((sub.endDate.getTime() - now.getTime()) / DAY));
+        const e = renewalReminderEmail(`${sub.user.firstName} ${sub.user.lastName}`, daysLeft, sub.endDate, `${APP_BASE_URL}/dashboard?tab=subscription`);
+        if (await sendSubscriptionNotice(sub, stage, e)) sent++;
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
+    }
+
+    // Expired notice: memberships that ended in the last few days and were not renewed.
+    const now = new Date();
+    const lapsed = await prisma.subscription.findMany({
+      where: {
+        status: { in: ['active', 'expired'] },
+        endDate: { lte: now, gt: new Date(now.getTime() - EXPIRED_NOTICE_WINDOW_DAYS * DAY) },
+        renewalReminderStage: { lt: EXPIRED_STAGE },
+      },
+      include: { user: { select: { firstName: true, lastName: true, email: true, membershipStatus: true } } },
+      take: 100,
+    });
+    for (const sub of lapsed) {
+      if (sub.user.membershipStatus === 'suspended') continue;
+      if (await hasLaterMembership(sub.userId, sub.endDate)) {
+        await prisma.subscription.updateMany({ where: { id: sub.id, renewalReminderStage: { lt: EXPIRED_STAGE } }, data: { renewalReminderStage: EXPIRED_STAGE } });
+        continue;
+      }
+      const e = membershipExpiredEmail(`${sub.user.firstName} ${sub.user.lastName}`, sub.endDate, `${APP_BASE_URL}/dashboard?tab=subscription`);
+      if (await sendSubscriptionNotice(sub, EXPIRED_STAGE, e)) sent++;
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (sent) console.log(`[renewal-reminders] sent ${sent} email(s)`);
   } catch (err) {

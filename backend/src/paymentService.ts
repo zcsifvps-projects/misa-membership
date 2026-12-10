@@ -5,7 +5,7 @@
  */
 import { randomUUID as uuidv4 } from 'crypto';
 import type { Prisma } from '@prisma/client';
-import { assessAmount, nextReceiptNumber, registrationDates, renewalEndDate } from './paymentRules';
+import { assessAmount, nextMemberNumber, nextReceiptNumber, registrationDates, renewalEndDate } from './paymentRules';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -13,8 +13,8 @@ export class ApiError extends Error {
 export const assignMemberNumberTx = async (tx: Prisma.TransactionClient, userId: string, current: string | null): Promise<string> => {
   if (current) return current;
   const y = new Date().getFullYear();
-  const count = await tx.user.count({ where: { memberNumber: { startsWith: `MZ-${y}-` } } });
-  const memberNumber = `MZ-${y}-${String(count + 1).padStart(4, '0')}`;
+  const issued = await tx.user.findMany({ where: { memberNumber: { startsWith: `MZ-${y}-` } }, select: { memberNumber: true } });
+  const memberNumber = nextMemberNumber(y, issued.map((u) => u.memberNumber));
   await tx.user.update({ where: { id: userId }, data: { memberNumber } });
   return memberNumber;
 };

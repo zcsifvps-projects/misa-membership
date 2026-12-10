@@ -1,6 +1,7 @@
 // Branded MISA Zambia email templates. Each returns { subject, html }.
 
-const APP_URL = process.env.APP_BASE_URL || 'https://misamembership.online';
+// Read when each email is built (not at import time, which runs before server.ts loads backend/.env).
+const appUrl = (): string => (process.env.APP_BASE_URL || 'https://misamembership.online').replace(/\/+$/, '');
 
 const shell = (heading: string, bodyHtml: string, cta?: { label: string; url: string }): string => `
 <div style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
@@ -13,7 +14,7 @@ const shell = (heading: string, bodyHtml: string, cta?: { label: string; url: st
       <div style="font-size:14px;color:#374151;line-height:1.6;">${bodyHtml}</div>
       ${cta ? `<div style="margin:28px 0 8px;"><a href="${esc(cta.url)}" style="display:inline-block;background:#1e3a8a;color:#ffffff;text-decoration:none;padding:12px 24px;border-radius:6px;font-size:14px;font-weight:bold;">${cta.label}</a></div>` : ''}
       <hr style="border:none;border-top:1px solid #e5e7eb;margin:28px 0 16px;">
-      <p style="margin:0;font-size:12px;color:#9ca3af;">Media Institute of Southern Africa (MISA) Zambia Chapter. This is an automated message — please do not reply directly. You are receiving it because you have an account on the MISA Zambia Membership Platform. <a href="${process.env.APP_BASE_URL || 'https://misamembership.online'}/privacy/" style="color:#9ca3af;">Privacy Policy</a></p>
+      <p style="margin:0;font-size:12px;color:#9ca3af;">Media Institute of Southern Africa (MISA) Zambia Chapter. This is an automated message — please do not reply directly. You are receiving it because you have an account on the MISA Zambia Membership Platform. <a href="${appUrl()}/privacy/" style="color:#9ca3af;">Privacy Policy</a></p>
     </div>
   </div>
 </div>`;
@@ -22,23 +23,36 @@ const shell = (heading: string, bodyHtml: string, cta?: { label: string; url: st
 const esc = (v: unknown): string =>
   String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+const zmwText = (n: number) => `ZMW ${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export const welcomeEmail = (name: string) => ({
   subject: 'Welcome to MISA Zambia',
   html: shell(
     `Welcome, ${name}`,
     `<p>Thank you for applying to join MISA Zambia. We have received your membership application.</p>
      <p>Our team will review it and you will see the outcome on your dashboard. If we need anything more from you, we will ask there.</p>`,
-    { label: 'Go to your dashboard', url: `${APP_URL}/dashboard` }
+    { label: 'Go to your dashboard', url: `${appUrl()}/dashboard` }
   ),
 });
 
-export const applicationApprovedEmail = (name: string) => ({
-  subject: 'Your MISA Zambia application has been approved',
+// Sent when an administrator approves an application. `active` = a registration payment was already confirmed,
+// so approval started the membership straight away.
+export const applicationApprovedEmail = (name: string, opts: { active?: boolean; memberNumber?: string | null; newAccount?: boolean } = {}) => ({
+  subject: opts.active
+    ? 'Your MISA Zambia application is approved and your membership is active'
+    : 'Your MISA Zambia application has been approved',
   html: shell(
     `Good news, ${name}`,
-    `<p>Your membership application has been <strong>approved</strong>.</p>
-     <p>To activate your membership, please log in to see your fee and how to pay it, and tell us once you have paid. When the payment is confirmed, your certificate and Member ID will be issued.</p>`,
-    { label: 'See how to pay', url: `${APP_URL}/dashboard?tab=subscription` }
+    opts.active
+      ? `<p>Your membership application has been <strong>approved</strong>. Your payment was already confirmed, so your membership is now <strong>active</strong>.</p>
+         ${opts.memberNumber ? `<p>Your Member ID is <strong>${esc(opts.memberNumber)}</strong>.</p>` : ''}
+         <p>You can download your official membership certificate from your dashboard.</p>`
+      : `<p>Your membership application has been <strong>approved</strong>.</p>
+         <p>Please sign in to see your membership fee and how to pay it. Your certificate and Member ID are issued as soon as your payment is confirmed.</p>
+         ${opts.newAccount ? '<p>A separate email contains a link to set your password.</p>' : ''}`,
+    opts.active
+      ? { label: 'View my certificate', url: `${appUrl()}/dashboard` }
+      : { label: 'See how to pay', url: `${appUrl()}/dashboard?tab=subscription` }
   ),
 });
 
@@ -61,7 +75,7 @@ export const infoRequestedEmail = (name: string, message?: string) => ({
      <p>Our team has reviewed your application and needs some additional information before proceeding:</p>
      ${message ? `<p style="background:#fffbeb;border-left:3px solid #d97706;padding:10px 14px;color:#92400e;">${esc(message)}</p>` : ''}
      <p>Please log in and update your application.</p>`,
-    { label: 'Update my application', url: `${APP_URL}/dashboard` }
+    { label: 'Update my application', url: `${appUrl()}/dashboard` }
   ),
 });
 
@@ -72,17 +86,16 @@ export const paymentReceiptEmail = (name: string, tier: string, amount: number, 
     `<p>Dear ${esc(name)},</p>
      <p>We have received your membership payment. Your membership is now <strong>active</strong>.</p>
      <table style="width:100%;font-size:14px;margin:16px 0;border-collapse:collapse;">
-       <tr><td style="padding:6px 0;color:#6b7280;">Membership tier</td><td style="padding:6px 0;text-align:right;font-weight:bold;text-transform:capitalize;">${tier}</td></tr>
-       <tr><td style="padding:6px 0;color:#6b7280;">Amount paid</td><td style="padding:6px 0;text-align:right;font-weight:bold;">ZMW ${amount}</td></tr>
-       ${memberNumber ? `<tr><td style="padding:6px 0;color:#6b7280;">Member ID</td><td style="padding:6px 0;text-align:right;font-weight:bold;color:#1e3a8a;">${memberNumber}</td></tr>` : ''}
+       <tr><td style="padding:6px 0;color:#6b7280;">Membership tier</td><td style="padding:6px 0;text-align:right;font-weight:bold;text-transform:capitalize;">${esc(tier)}</td></tr>
+       <tr><td style="padding:6px 0;color:#6b7280;">Amount paid</td><td style="padding:6px 0;text-align:right;font-weight:bold;">${esc(zmwText(amount))}</td></tr>
+       ${memberNumber ? `<tr><td style="padding:6px 0;color:#6b7280;">Member ID</td><td style="padding:6px 0;text-align:right;font-weight:bold;color:#1e3a8a;">${esc(memberNumber)}</td></tr>` : ''}
      </table>
      <p>You can now download your official membership certificate from your dashboard.</p>`,
-    { label: 'View my certificate', url: `${APP_URL}/dashboard` }
+    { label: 'View my certificate', url: `${appUrl()}/dashboard` }
   ),
 });
 
 // ── Manual (direct) payments ──
-const zmwText = (n: number) => `ZMW ${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export const paymentReportedEmail = (name: string, amount: number, reference: string) => ({
   subject: 'We received your payment report — MISA Zambia',
@@ -91,7 +104,7 @@ export const paymentReportedEmail = (name: string, amount: number, reference: st
     `<p>Dear ${esc(name)},</p>
      <p>Thank you. We have received your report of a payment of <strong>${esc(zmwText(amount))}</strong> (reference <strong>${esc(reference)}</strong>) together with your proof of payment.</p>
      <p>Our finance team will check it against MISA's records and confirm it. You will get another email as soon as it is confirmed, and you can follow its status on your Subscription page.</p>`,
-    { label: 'View my payments', url: `${APP_URL}/dashboard?tab=subscription` }
+    { label: 'View my payments', url: `${appUrl()}/dashboard?tab=subscription` }
   ),
 });
 
@@ -110,7 +123,7 @@ export const paymentConfirmedEmail = (name: string, amount: number, receiptNumbe
        : opts.renewal
          ? '<p>Your membership has been <strong>renewed</strong>. Your updated certificate is available on your dashboard.</p>'
          : '<p>Your membership is now <strong>active</strong>. You can download your official membership certificate from your dashboard.</p>'}`,
-    { label: 'View my certificate', url: `${APP_URL}/dashboard` }
+    { label: 'View my certificate', url: `${appUrl()}/dashboard` }
   ),
 });
 
@@ -122,7 +135,7 @@ export const paymentNotFoundEmail = (name: string, reference: string, note: stri
      <p>Our finance team could not match your payment (reference <strong>${esc(reference)}</strong>) with MISA's records.</p>
      <p style="background:#fffbeb;border-left:3px solid #d97706;padding:10px 14px;color:#92400e;">${esc(note)}</p>
      <p>Please check the details and, if you have paid, report the payment again with a clear proof of payment (it must show the amount, the date and the reference number).</p>`,
-    { label: 'Report my payment again', url: `${APP_URL}/dashboard?tab=subscription` }
+    { label: 'Report my payment again', url: `${appUrl()}/dashboard?tab=subscription` }
   ),
 });
 
@@ -133,7 +146,7 @@ export const financePaymentReportedEmail = (financeName: string, memberName: str
     `<p>Hello ${esc(financeName)},</p>
      <p><strong>${esc(memberName)}</strong> reports a payment of <strong>${esc(zmwText(amount))}</strong> (reference <strong>${esc(reference)}</strong>) and has uploaded proof of payment.</p>
      <p>${waiting === 1 ? '1 payment is' : `${waiting} payments are`} waiting for confirmation.</p>`,
-    { label: 'Open Payments', url: `${APP_URL}/dashboard?tab=payments` }
+    { label: 'Open Payments', url: `${appUrl()}/dashboard?tab=payments` }
   ),
 });
 
@@ -165,7 +178,7 @@ export const announcementEmail = (name: string, title: string, content: string) 
     `<p>Dear ${esc(name)},</p>
      <div style="margin:12px 0;padding:12px 16px;background:#f9fafb;border-left:3px solid #1e3a8a;border-radius:4px;">${esc(content).replace(/\n/g, '<br>')}</div>
      <p style="font-size:13px;color:#6b7280;">You are receiving this because you are a MISA Zambia member.</p>`,
-    { label: 'Open your dashboard', url: process.env.APP_BASE_URL || 'https://misamembership.online' }
+    { label: 'Open your dashboard', url: `${appUrl()}/dashboard` }
   ),
 });
 
@@ -176,7 +189,7 @@ export const applicationUnderReviewEmail = (name: string) => ({
     `<p>Dear ${esc(name)},</p>
      <p>Your membership application has been received and is now <strong>under review</strong> by the MISA Zambia Secretariat.</p>
      <p>We'll let you know as soon as a decision is made. You can check your status anytime on your dashboard.</p>`,
-    { label: 'View my application', url: process.env.APP_BASE_URL || 'https://misamembership.online' }
+    { label: 'View my application', url: `${appUrl()}/dashboard` }
   ),
 });
 
@@ -198,6 +211,17 @@ export const renewalReminderEmail = (name: string, daysLeft: number, endDate: Da
     `Hello ${name}, time to renew`,
     `<p>Your MISA Zambia membership expires on <strong>${endDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</strong> (${daysLeft} day${daysLeft === 1 ? '' : 's'} from now).</p>
      <p>Pay your renewal fee and report it from your dashboard (with your proof of payment) to stay a member without a break. If you pay before your membership ends, the new year is added to the end of your current one. Your certificate and member number stay the same.</p>`,
+    { label: 'Renew my membership', url: renewUrl }
+  ),
+});
+
+// Sent once, on the day a membership lapses without a renewal.
+export const membershipExpiredEmail = (name: string, endDate: Date, renewUrl: string) => ({
+  subject: 'Your MISA Zambia membership has expired',
+  html: shell(
+    `Hello ${name}, your membership has expired`,
+    `<p>Your MISA Zambia membership ended on <strong>${endDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</strong>.</p>
+     <p>Your certificate is no longer valid until you renew. Pay your renewal fee and report it from your dashboard (with your proof of payment) to become an active member again. Your member number stays the same.</p>`,
     { label: 'Renew my membership', url: renewUrl }
   ),
 });

@@ -549,3 +549,12 @@ liveStaff('money flow (local only, records real test payments): below fee refuse
   await call(`/api/payments/${second.id}/cancel`, { method: 'POST', token: admin, body: { reason: 'security test clean-up' } });
   assert.equal((await (await call('/api/payments/mode', { token: admin })).json()).mode, modeBefore, 'the payment mode must not change');
 });
+
+test('application decisions are atomic, happen once, and take the admin from the session', () => {
+  for (const route of ['approve', 'reject', 'request-info', 'under-review', 'reactivate']) {
+    const body = SOURCE.split(`app.post('/api/applications/:id/${route}'`)[1]?.split('\n});\n')[0] ?? '';
+    assert.ok(body.includes('$transaction'), `${route} must run in one transaction`);
+    assert.ok(/registrationapplication\.updateMany\(\{\s*where: \{ id: req\.params\.id, status:/.test(body), `${route} must claim the application by its current status`);
+    assert.ok(!/req\.body\.(approvedBy|rejectedBy|reactivatedBy)/.test(body), `${route} must not trust an actor id from the browser`);
+  }
+});

@@ -29,6 +29,7 @@ const makeDb = () => {
     },
     user: {
       count: async ({ where }: any) => users.filter((u) => match(u, where)).length,
+      findMany: async ({ where }: any) => users.filter((u) => match(u, where)).map((u) => ({ ...u })),
       update: async ({ where, data }: any) => { const u = users.find((x) => x.id === where.id)!; Object.assign(u, data); return u; },
     },
   };

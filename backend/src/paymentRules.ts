@@ -112,6 +112,19 @@ export const nextReceiptNumber = (year: number, existing: Array<string | null | 
   return formatReceiptNumber(year, highest + 1);
 };
 
+/**
+ * The next member number for `year` (MZ-YYYY-NNNN), from the HIGHEST number already issued that year, not a count:
+ * a count reuses a number when an earlier account was deleted, which then fails the unique constraint for ever.
+ */
+export const nextMemberNumber = (year: number, existing: Array<string | null | undefined>): string => {
+  let highest = 0;
+  for (const r of existing) {
+    const m = /^MZ-(\d{4})-(\d+)$/.exec(String(r ?? ''));
+    if (m && Number(m[1]) === year) highest = Math.max(highest, Number(m[2]));
+  }
+  return `MZ-${year}-${String(highest + 1).padStart(4, '0')}`;
+};
+
 // ─── Who may do what with payments ───────────────────────────────────────────────────────────────
 export type PaymentAction = 'record' | 'confirm' | 'reject' | 'cancel' | 'changeMode' | 'editInstructions' | 'createFinanceAccount' | 'readAll' | 'export';
 

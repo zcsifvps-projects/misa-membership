@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'member' | 'guest';
+export type UserRole = 'admin' | 'member' | 'guest' | 'finance';
 
 export type MembershipStatus = 'pending' | 'active' | 'inactive' | 'suspended' | 'expired';
 
@@ -301,12 +301,54 @@ export interface Payment {
   subscriptionId?: string | null;
   amount: number;
   currency: string;
-  status: 'pending' | 'completed' | 'failed' | 'refunded';
+  status: 'pending' | 'completed' | 'failed' | 'refunded' | 'reported' | 'rejected' | 'cancelled';
   paymentMethod: string;
   transactionId?: string;
   createdAt: string;
   description: string;
 }
+
+/** A payment as staff (admin or finance) see it in the Payments tab. */
+export interface StaffPayment {
+  id: string;
+  userId: string;
+  amount: number;
+  currency: string;
+  status: string;
+  paymentMethod: string;
+  methodDetail?: string | null;
+  source: 'online' | 'manual';
+  kind?: 'registration' | 'renewal' | null;
+  reference?: string | null;
+  transactionId?: string | null;
+  payerName?: string | null;
+  note?: string | null;
+  receivedAt?: string | null;
+  createdAt: string;
+  reportedAt?: string | null;
+  receiptNumber?: string | null;
+  feeDue?: number | null;
+  overpaidBy?: number | null;
+  rejectedReason?: string | null;
+  cancelReason?: string | null;
+  cancelledAt?: string | null;
+  recordedByName?: string | null;
+  confirmedByName?: string | null;
+  rejectedByName?: string | null;
+  cancelledByName?: string | null;
+  user?: { firstName?: string; lastName?: string; email?: string; memberNumber?: string | null } | null;
+}
+
+export interface PaymentSummary { monthTotal: number; monthCount: number; waiting: number; totalReceived: number; totalCount: number }
+
+export interface PaymentMemberMatch {
+  id: string; firstName: string; lastName: string; email: string; memberNumber: string | null;
+  membershipCategory: string | null; membershipTier: string | null; membershipStatus: string | null;
+  isAssociate: boolean; applicationApproved: boolean; amountDue: number | null; suggestedKind: 'registration' | 'renewal';
+}
+
+export interface ManualChange { id: string; timestamp: string; action: string; who: string; whoEmail: string; member: string | null; description: string; reason: string | null }
+export interface FinanceAccount { id: string; firstName: string; lastName: string; email: string; createdAt: string; passwordSet: boolean }
 
 export interface MobileMoneyCollectionRequest {
   userId: string;

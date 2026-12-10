@@ -3,8 +3,9 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
-import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode } from './paymentRules';
+import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey } from './paymentRules';
 import { screenIndividualApplicant } from './eligibility';
+import { ApiError, applyPaymentToMembership, confirmInTx } from './paymentService';
 import https from 'https';
 import { randomUUID as uuidv4 } from 'crypto';
 import path from 'path';
@@ -1307,7 +1308,7 @@ app.post('/api/members', requireAdmin, async (req, res) => {
       });
 
       await logAction({
-        action: 'subscription.create',
+        action: 'subscription.complimentary',
         category: 'subscription',
         userId: actorOf(req).userId,
         userName: actorOf(req).userName,
@@ -1317,6 +1318,7 @@ app.post('/api/members', requireAdmin, async (req, res) => {
         targetType: 'member',
         targetName: `${newMember.firstName} ${newMember.lastName}`,
         description: `Created initial complimentary subscription (${newMember.membershipTier}) for ${newMember.firstName} ${newMember.lastName}`,
+        metadata: { reason: 'Member added by an administrator without a payment' },
         severity: 'info'
       });
     }
@@ -1984,6 +1986,9 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
       severity: 'info'
     });
 
+    // A registration payment finance confirmed before approval was held; approval starts the membership.
+    try { await activateHeldRegistrationPayment(memberRecord.id, actorOf(req).userId); } catch (e) { console.error('Held payment activation failed', e); }
+
     res.json({ application: appRecord, user: memberRecord });
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
@@ -2545,7 +2550,9 @@ app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) 
       action: 'subscription.validity.updated', category: 'member',
       userId: admin?.id || 'system', userName: 'Administrator',
       userEmail: admin?.email || '', userRole: 'admin',
+      targetId: userId, targetType: 'member', targetName: `${member.firstName} ${member.lastName}`,
       description: `Validity for ${member.firstName} ${member.lastName} set to ${newEnd.toISOString().slice(0,10)} — reason: ${reason.trim()}`,
+      metadata: { reason: reason.trim(), validUntil: newEnd.toISOString() },
       ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
     });
 
@@ -2561,6 +2568,15 @@ app.patch('/api/subscriptions/:userId/validity', requireAdmin, async (req, res) 
 app.post('/api/subscriptions', requireAdmin, async (req, res) => {
   try {
     const { userId, tier, amount, billingPeriod, category } = req.body;
+    // This route starts a membership WITHOUT a payment, so it needs a stated reason and shows up under "Manual changes".
+    const overrideReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (overrideReason.length < 5 || overrideReason.length > 500) {
+      return res.status(400).json({ error: 'Please give a reason (5 to 500 characters) for this manual change.' });
+    }
+    // Segregation of duties: administrators approve members; only Finance records money.
+    if (req.body?.recordPayment === true) {
+      return res.status(403).json({ error: 'Payments are recorded by Finance, not by administrators.' });
+    }
     const VALID_CATEGORIES = ['individual', 'student', 'institutional'];
     const newCategory = typeof category === 'string' && VALID_CATEGORIES.includes(category.toLowerCase())
       ? category.toLowerCase() : null;
@@ -2595,21 +2611,7 @@ app.post('/api/subscriptions', requireAdmin, async (req, res) => {
       }
     });
 
-    // An admin tier change is NOT a payment. Only record one when the admin explicitly says
-    // money was received (recordPayment: true), otherwise revenue figures get inflated.
-    if (req.body.recordPayment === true) {
-      await prisma.payment.create({
-        data: {
-          id: uuidv4(),
-          userId,
-          subscriptionId: subscription.id,
-          amount: parseFloat(amount),
-          paymentMethod: req.body.paymentMethod || 'Manual',
-          description: `${tier.toUpperCase()} Membership - ${billingPeriod}`,
-          status: 'completed'
-        }
-      });
-    }
+    // An administrator's tier change is NOT a payment, and administrators cannot record payments (see above).
 
     // Update user tier (and category, when the admin supplied a valid one)
     await prisma.user.update({
@@ -2629,18 +2631,18 @@ app.post('/api/subscriptions', requireAdmin, async (req, res) => {
     });
 
     await logAction({
-      action: 'subscription.create',
+      action: 'subscription.override',
       category: 'subscription',
-      userId: userId,
-      userName: userObj ? `${userObj.firstName} ${userObj.lastName}` : 'Unknown',
-      userEmail: userObj?.email || 'unknown@example.com',
-      userRole: userObj?.role || 'member',
-      targetId: subscription.id,
-      targetType: 'subscription',
-      targetName: `${String(tier).toUpperCase()} Membership`,
-      description: `Subscribed to ${String(tier).toUpperCase()} tier (${billingPeriod})`,
-      metadata: { amount, billingPeriod },
-      severity: 'info'
+      userId: actorOf(req).userId,
+      userName: actorOf(req).userName,
+      userEmail: actorOf(req).userEmail,
+      userRole: 'admin',
+      targetId: userId,
+      targetType: 'member',
+      targetName: userObj ? `${userObj.firstName} ${userObj.lastName}` : 'Unknown',
+      description: `Administrator set ${userObj ? `${userObj.firstName} ${userObj.lastName}` : 'a member'} to the ${String(tier).toUpperCase()} tier (${billingPeriod}) without a payment. Reason: ${overrideReason}`,
+      metadata: { reason: overrideReason, tier, amount, billingPeriod, subscriptionId: subscription.id },
+      severity: 'warning'
     });
 
     res.json(subscription);
@@ -2803,31 +2805,389 @@ app.put('/api/config/payments', requireAdmin, async (req, res) => {
   }
 });
 
+// ─── Manual payments: record, confirm, reject, cancel ────────────────────────────────────────────
+// Segregation of duties: FINANCE records and confirms money; ADMINS read everything and may cancel with a reason.
+// Everything below is enforced here on the server. The actor always comes from the verified token.
+const sendApiError = (res: express.Response, err: unknown) => {
+  if (err instanceof ApiError) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+  return res.status(500).json({ error: publicError(err) });
+};
+const uniqueTarget = (err: unknown): string | null => {
+  if (err && typeof err === 'object' && (err as { code?: string }).code === 'P2002') {
+    return String((err as { meta?: { target?: unknown } }).meta?.target ?? '');
+  }
+  return null;
+};
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  bank_transfer: 'Bank transfer', mobile_money: 'Mobile money', cash: 'Cash at the office', cheque: 'Cheque', other: 'Other',
+};
+
+// The fee due for a member comes from the server's own configuration, never from the browser.
+const feeDueForUser = async (u: { membershipTier: string | null; isAssociate: boolean | null }): Promise<number | null> => {
+  if (!u.membershipTier) return null;
+  const cfg = await getTierFeeFromDb(u.membershipTier);
+  return cfg ? feeDue(cfg.price, !!u.isAssociate) : null;
+};
+
+// Run a transaction, retrying when two receipts were issued at the same moment (the receipt number is unique).
+const withReceiptRetry = async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await prisma.$transaction(work);
+    } catch (err) {
+      const target = uniqueTarget(err);
+      if (target && /receipt/i.test(target) && attempt < 3) continue;
+      throw err;
+    }
+  }
+};
+
+const actorDisplayName = async (id: string, fallback: string): Promise<string> => {
+  const u = await prisma.user.findUnique({ where: { id }, select: { firstName: true, lastName: true } });
+  return [u?.firstName, u?.lastName].filter(Boolean).join(' ') || fallback;
+};
+
+const auditPayment = async (req: express.Request, action: string, description: string, target: { id: string; name: string } | null, metadata: Record<string, unknown>, severity = 'info') => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const actor = (req as any).user;
+  await logAction({
+    action, category: 'payment', userId: actor.id, userName: await actorDisplayName(actor.id, actor.email), userEmail: actor.email, userRole: actor.role,
+    targetId: target?.id, targetType: target ? 'payment' : undefined, targetName: target?.name, description, ipAddress: req.ip, userAgent: req.headers['user-agent'], metadata, severity,
+  });
+};
+
+const activateMembershipCertificate = async (userId: string, endDate: Date | null) => {
+  if (!endDate) return;
+  try { await upsertMembershipCertificate(userId, endDate); } catch (e) { console.error('Certificate update failed after payment', e); }
+};
+
+// When an administrator approves an application, a registration payment that finance already confirmed (and held)
+// starts the membership at once.
+const activateHeldRegistrationPayment = async (userId: string, actorId: string) => {
+  const held = await prisma.payment.findFirst({ where: { userId, source: 'manual', kind: 'registration', status: 'completed', subscriptionId: null }, orderBy: { createdAt: 'asc' } });
+  if (!held) return null;
+  const applied = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.findUnique({ where: { id: userId } });
+    if (!user || user.registrationStatus !== 'approved') return null;
+    return applyPaymentToMembership(tx, { id: held.id, amount: held.amount, receivedAt: held.receivedAt ?? held.createdAt }, user);
+  });
+  if (applied && !applied.held) {
+    await activateMembershipCertificate(userId, applied.endDate);
+    await logAction({
+      action: 'payment.membership_started', category: 'payment', userId: actorId, userName: 'Administrator', userEmail: '', userRole: 'admin',
+      targetId: held.id, targetType: 'payment', targetName: held.receiptNumber || held.id,
+      description: `Membership started when the application was approved (payment ${held.receiptNumber || held.id} was already confirmed)`,
+      metadata: { paymentId: held.id }, severity: 'info',
+    });
+  }
+  return applied;
+};
+
+const csvCell = (v: unknown): string => {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // spreadsheet formulas typed into a field must not run
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+const buildPaymentFilter = (q: Record<string, unknown>): Prisma.paymentWhereInput => {
+  const and: Prisma.paymentWhereInput[] = [];
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  if (str(q.status)) and.push({ status: str(q.status) });
+  if (str(q.source) === 'online' || str(q.source) === 'manual') and.push({ source: str(q.source) });
+  if (str(q.kind) === 'registration' || str(q.kind) === 'renewal') and.push({ kind: str(q.kind) });
+  if (str(q.userId)) and.push({ userId: str(q.userId) });
+  const from = new Date(str(q.from)); const to = new Date(str(q.to));
+  if (str(q.from) && !isNaN(from.getTime())) and.push({ OR: [{ receivedAt: { gte: from } }, { receivedAt: null, createdAt: { gte: from } }] });
+  if (str(q.to) && !isNaN(to.getTime())) { to.setUTCHours(23, 59, 59, 999); and.push({ OR: [{ receivedAt: { lte: to } }, { receivedAt: null, createdAt: { lte: to } }] }); }
+  const text = str(q.q).slice(0, 80);
+  if (text) and.push({ OR: [
+    { reference: { contains: text } }, { receiptNumber: { contains: text } }, { transactionId: { contains: text } }, { payerName: { contains: text } },
+    { user: { OR: [{ firstName: { contains: text } }, { lastName: { contains: text } }, { email: { contains: text } }, { memberNumber: { contains: text } }] } },
+  ] });
+  return and.length ? { AND: and } : {};
+};
+
+const PAYMENT_LIST_LIMIT = 1000;
+
 app.get('/api/payments', authenticateToken, async (req, res) => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const requester = (req as any).user;
-    const { userId, status } = req.query;
-    const isAdminReq = requester?.role === 'admin';
-    // Members may only fetch their own payment history.
-    if (!isAdminReq && String(userId || '') !== String(requester?.id)) {
+    const isStaffReq = requester?.role === 'admin' || requester?.role === 'finance';
+    if (!isStaffReq && String(req.query.userId || '') !== String(requester?.id)) {
       return res.status(403).json({ error: 'You can only view your own payments' });
     }
-    const filter: Prisma.paymentWhereInput = {};
-    if (userId) filter.userId = String(userId);
-    if (status) filter.status = String(status);
+    if (requester?.role === 'admin' && !adminNetworkAllowed(req)) {
+      return res.status(403).json({ error: 'Admin access is not allowed from this network.' });
+    }
+    // Non-staff are pinned to their own id whatever else is sent.
+    const filter = buildPaymentFilter(isStaffReq ? req.query : { ...req.query, userId: requester.id });
     const payments = await prisma.payment.findMany({
       where: filter,
       orderBy: { createdAt: 'desc' },
-      include: {
-        user: {
-          select: { firstName: true, lastName: true, email: true, memberNumber: true },
-        },
-      },
+      take: PAYMENT_LIST_LIMIT,
+      include: { user: { select: { firstName: true, lastName: true, email: true, memberNumber: true } } },
     });
-    res.json(payments);
+    if (!isStaffReq) return res.json(payments);
+    // Staff also see who recorded, confirmed or cancelled each payment.
+    const ids = [...new Set(payments.flatMap((p) => [p.recordedById, p.confirmedById, p.rejectedById, p.cancelledById]).filter((v): v is string => !!v))];
+    const people = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } }) : [];
+    const nameById = new Map(people.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()]));
+    res.json(payments.map((p) => ({
+      ...p,
+      recordedByName: p.recordedById ? nameById.get(p.recordedById) || null : null,
+      confirmedByName: p.confirmedById ? nameById.get(p.confirmedById) || null : null,
+      rejectedByName: p.rejectedById ? nameById.get(p.rejectedById) || null : null,
+      cancelledByName: p.cancelledById ? nameById.get(p.cancelledById) || null : null,
+    })));
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Top cards for the Payments tab: money received this month and how many reported payments wait for finance.
+app.get('/api/payments/summary', requireStaff, async (_req, res) => {
+  try {
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const [month, waiting, completed] = await Promise.all([
+      prisma.payment.aggregate({ _sum: { amount: true }, _count: { _all: true }, where: { status: 'completed', OR: [{ receivedAt: { gte: monthStart } }, { receivedAt: null, createdAt: { gte: monthStart } }] } }),
+      prisma.payment.count({ where: { status: 'reported', source: 'manual' } }),
+      prisma.payment.aggregate({ _sum: { amount: true }, _count: { _all: true }, where: { status: 'completed' } }),
+    ]);
+    res.json({ monthTotal: month._sum.amount || 0, monthCount: month._count._all, waiting, totalReceived: completed._sum.amount || 0, totalCount: completed._count._all });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Finance only: find a member to record a payment for. Deliberately limited fields: no phone, address, NRC or documents.
+app.get('/api/payments/member-search', requireFinance, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    if (q.length < 2) return res.json([]);
+    const users = await prisma.user.findMany({
+      where: { AND: [memberWhere, { OR: [{ firstName: { contains: q } }, { lastName: { contains: q } }, { email: { contains: q } }, { memberNumber: { contains: q } }] }] },
+      select: { id: true, firstName: true, lastName: true, email: true, memberNumber: true, membershipCategory: true, membershipTier: true, membershipStatus: true, registrationStatus: true, isAssociate: true, _count: { select: { subscriptions: true } } },
+      orderBy: { lastName: 'asc' },
+      take: 10,
+    });
+    const rows = await Promise.all(users.map(async (u) => ({
+      id: u.id, firstName: u.firstName, lastName: u.lastName, email: u.email, memberNumber: u.memberNumber,
+      membershipCategory: u.membershipCategory, membershipTier: u.membershipTier, membershipStatus: u.membershipStatus,
+      isAssociate: !!u.isAssociate,
+      applicationApproved: u.registrationStatus === 'approved',
+      amountDue: await feeDueForUser(u),
+      suggestedKind: u._count.subscriptions > 0 ? 'renewal' : 'registration',
+    })));
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Finance records money received directly (bank, mobile-money transfer, cash at the office). Recording IS confirming.
+app.post('/api/payments/record', requireFinance, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (!modeRules(await getPaymentsMode()).financeRecordAllowed) throw new ApiError(409, 'Recording payments is switched off.');
+
+    const userId = typeof b.userId === 'string' ? b.userId : '';
+    const kind = b.kind === 'registration' || b.kind === 'renewal' ? b.kind : null;
+    const amount = typeof b.amount === 'number' ? b.amount : Number(b.amount);
+    const receivedAt = new Date(String(b.receivedAt || ''));
+    const methodLabel = PAYMENT_METHOD_LABELS[String(b.method || '')];
+    const key = referenceKey(b.reference);
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+    if (!userId) throw new ApiError(400, 'Choose a member.');
+    if (!kind) throw new ApiError(400, 'Choose Registration or Renewal.');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) throw new ApiError(400, 'Enter the amount received.');
+    if (isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now() + 24 * 3600 * 1000 || receivedAt.getTime() < Date.now() - 5 * 365 * 24 * 3600 * 1000) {
+      throw new ApiError(400, 'Enter the date the money was received (not in the future, and within the last 5 years).');
+    }
+    if (!methodLabel) throw new ApiError(400, 'Choose how it was paid.');
+    if (!key) throw new ApiError(400, 'Enter the payment reference (at least 3 characters).');
+
+    const member = await prisma.user.findFirst({ where: { AND: [{ id: userId }, memberWhere] } });
+    if (!member) throw new ApiError(404, 'Member not found.');
+    const due = await feeDueForUser(member);
+    if (due === null) throw new ApiError(422, 'No fee is configured for this member\'s tier. Ask an administrator to check the tier settings.');
+    const verdict = assessAmount(amount, due);
+    if (!verdict.accepted) throw new ApiError(422, `The amount is below the fee due (ZMW ${due.toFixed(2)}); it is short by ZMW ${verdict.shortfall.toFixed(2)}.`, 'AMOUNT_BELOW_FEE');
+    if (await prisma.payment.findUnique({ where: { referenceKey: key } })) throw new ApiError(409, 'This reference has already been recorded. Check the Payments list before recording it again.', 'DUPLICATE_REFERENCE');
+
+    const paymentId = uuidv4();
+    let result;
+    try {
+      result = await withReceiptRetry(async (tx) => {
+        await tx.payment.create({
+          data: {
+            id: paymentId, userId, amount, currency: 'ZMW', status: 'reported', source: 'manual', kind,
+            paymentMethod: methodLabel, methodDetail: text(b.methodDetail, 80), reference: String(b.reference).trim().slice(0, 120), referenceKey: key,
+            payerName: text(b.payerName, 120), note: text(b.note, 1000), receivedAt, recordedById: actor.id,
+            description: `${kind === 'renewal' ? 'Renewal' : 'Registration'} payment (${methodLabel})`,
+          },
+        });
+        return confirmInTx(tx, paymentId, actor.id, due);
+      });
+    } catch (err) {
+      const target = uniqueTarget(err);
+      if (target && /referenceKey/i.test(target)) throw new ApiError(409, 'This reference has already been recorded. Check the Payments list before recording it again.', 'DUPLICATE_REFERENCE');
+      throw err;
+    }
+    await activateMembershipCertificate(member.id, result.applied?.endDate ?? null);
+    await auditPayment(req, 'payment.recorded', `Recorded ${kind} payment of ZMW ${amount.toFixed(2)} for ${member.firstName} ${member.lastName} (${result.payment.receiptNumber})`,
+      { id: paymentId, name: result.payment.receiptNumber || paymentId },
+      { kind, amount, reference: String(b.reference).trim(), receivedAt: receivedAt.toISOString(), membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
+    res.status(201).json({ payment: result.payment, membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+// Finance confirms a payment a member reported ("I've paid"). Confirming twice is harmless.
+app.post('/api/payments/:id/confirm', requireFinance, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const pre = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { user: true } });
+    if (!pre) throw new ApiError(404, 'Payment not found');
+    const due = await feeDueForUser(pre.user);
+    const result = await withReceiptRetry((tx) => confirmInTx(tx, req.params.id, actor.id, due));
+    if (!result.already) {
+      await activateMembershipCertificate(pre.userId, result.applied?.endDate ?? null);
+      await auditPayment(req, 'payment.confirmed', `Confirmed payment of ZMW ${result.payment.amount.toFixed(2)} for ${pre.user.firstName} ${pre.user.lastName} (${result.payment.receiptNumber})`,
+        { id: pre.id, name: result.payment.receiptNumber || pre.id }, { membershipHeld: !!result.applied?.held, reference: pre.reference });
+    }
+    res.json({ payment: result.payment, alreadyConfirmed: result.already, membershipHeld: !!result.applied?.held });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+// Finance: "We could not find this payment". The reference is freed so the member can report again.
+app.post('/api/payments/:id/reject', requireFinance, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length < 3 || reason.length > 500) throw new ApiError(400, 'Please tell the member why (3 to 500 characters).');
+    const done = await prisma.payment.updateMany({
+      where: { id: req.params.id, status: 'reported', source: 'manual' },
+      data: { status: 'rejected', rejectedReason: reason, rejectedById: actor.id, rejectedAt: new Date(), referenceKey: null },
+    });
+    if (done.count === 0) throw new ApiError(409, 'Only a payment that is waiting for confirmation can be marked as not found.');
+    const payment = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { user: { select: { firstName: true, lastName: true } } } });
+    await auditPayment(req, 'payment.rejected', `Marked a reported payment as not found for ${payment?.user.firstName} ${payment?.user.lastName}: ${reason}`,
+      { id: req.params.id, name: payment?.reference || req.params.id }, { reason, reference: payment?.reference });
+    res.json({ payment });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+// Admin: cancel a payment. The row stays (struck through) with who, when and why; the reference becomes free again.
+// The membership is NOT changed automatically: if the payment had started or extended one, adjust it with the
+// existing admin tools, which are listed under "Manual changes".
+app.post('/api/payments/:id/cancel', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length < 5 || reason.length > 500) throw new ApiError(400, 'Please give a reason (5 to 500 characters).');
+    const done = await prisma.payment.updateMany({
+      where: { id: req.params.id, status: { not: 'cancelled' } },
+      data: { status: 'cancelled', cancelledById: actor.id, cancelledAt: new Date(), cancelReason: reason, referenceKey: null },
+    });
+    if (done.count === 0) throw new ApiError(409, 'This payment is already cancelled (or does not exist).');
+    const payment = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { user: { select: { firstName: true, lastName: true } } } });
+    await auditPayment(req, 'payment.cancelled', `Cancelled payment ${payment?.receiptNumber || req.params.id} for ${payment?.user.firstName} ${payment?.user.lastName}. Reason: ${reason}`,
+      { id: req.params.id, name: payment?.receiptNumber || req.params.id }, { reason, amount: payment?.amount, hadMembership: !!payment?.subscriptionId }, 'warning');
+    res.json({ payment, membershipUnchanged: !!payment?.subscriptionId });
+  } catch (err) {
+    sendApiError(res, err);
+  }
+});
+
+app.get('/api/payments/export', requireStaff, async (req, res) => {
+  try {
+    const payments = await prisma.payment.findMany({
+      where: buildPaymentFilter(req.query), orderBy: { createdAt: 'desc' }, take: 5000,
+      include: { user: { select: { firstName: true, lastName: true, email: true, memberNumber: true } } },
+    });
+    const ids = [...new Set(payments.flatMap((p) => [p.recordedById, p.confirmedById]).filter((v): v is string => !!v))];
+    const people = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } }) : [];
+    const nameById = new Map(people.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()]));
+    const header = ['Date received', 'Member', 'Member number', 'Type', 'Amount (ZMW)', 'Method', 'Source', 'Reference', 'Recorded by', 'Confirmed by', 'Receipt no.', 'Status', 'Cancel reason'];
+    const rows = payments.map((p) => [
+      (p.receivedAt ?? p.createdAt).toISOString().slice(0, 10), `${p.user.firstName} ${p.user.lastName}`, p.user.memberNumber || '', p.kind || '',
+      p.amount.toFixed(2), p.paymentMethod, p.source === 'manual' ? 'Manual' : 'Online (PrimePay)', p.reference || p.transactionId || '',
+      p.recordedById ? nameById.get(p.recordedById) || '' : '', p.confirmedById ? nameById.get(p.confirmedById) || '' : '', p.receiptNumber || '', p.status, p.cancelReason || '',
+    ].map(csvCell).join(','));
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="payments.csv"');
+    res.send([header.map(csvCell).join(','), ...rows].join('\r\n'));
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Admin: every use of the tools that can start or change a membership without a payment.
+const MANUAL_CHANGE_ACTIONS = ['subscription.validity.updated', 'subscription.override', 'subscription.complimentary'];
+app.get('/api/payments/manual-changes', requireAdmin, async (_req, res) => {
+  try {
+    const rows = await prisma.auditlog.findMany({ where: { action: { in: MANUAL_CHANGE_ACTIONS } }, orderBy: { timestamp: 'desc' }, take: 300 });
+    res.json(rows.map((r) => ({
+      id: r.id, timestamp: r.timestamp, action: r.action, who: r.userName, whoEmail: r.userEmail, member: r.targetName || null,
+      description: r.description,
+      reason: (r.metadata && typeof r.metadata === 'object' && !Array.isArray(r.metadata) && typeof (r.metadata as Record<string, unknown>).reason === 'string') ? (r.metadata as Record<string, string>).reason : null,
+    })));
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Admin creates finance accounts (never public registration). The person gets an email link to set their own password.
+app.get('/api/finance-accounts', requireAdmin, async (_req, res) => {
+  try {
+    const rows = await prisma.user.findMany({ where: { role: 'finance' }, select: { id: true, firstName: true, lastName: true, email: true, createdAt: true, password: true }, orderBy: { createdAt: 'asc' } });
+    res.json(rows.map(({ password, ...r }) => ({ ...r, passwordSet: !!password })));
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+app.post('/api/finance-accounts', requireAdmin, async (req, res) => {
+  try {
+    const b = (req.body || {}) as Record<string, unknown>;
+    const email = typeof b.email === 'string' ? b.email.toLowerCase().trim() : '';
+    const firstName = typeof b.firstName === 'string' ? b.firstName.trim().slice(0, 60) : '';
+    const lastName = typeof b.lastName === 'string' ? b.lastName.trim().slice(0, 60) : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190 || !firstName || !lastName) {
+      throw new ApiError(400, 'A valid email, first name and last name are required.');
+    }
+    let created;
+    try {
+      created = await prisma.user.create({
+        data: {
+          id: uuidv4(), email, firstName, lastName, role: 'finance',
+          // A finance account is not a membership: the tier column is required, so it holds the staff marker.
+          membershipTier: 'admin', membershipCategory: null, membershipStatus: 'active', registrationStatus: 'approved',
+        },
+      });
+    } catch (err) {
+      if (uniqueTarget(err) !== null) throw new ApiError(409, 'An account with this email already exists.');
+      throw err;
+    }
+    let inviteSent = false;
+    try { await sendSetPasswordInvite(created); inviteSent = true; } catch (e) { console.error('Finance invite email failed:', e); }
+    await auditPayment(req, 'finance.account.created', `Created finance account for ${firstName} ${lastName} (${email})`, null, { financeUserId: created.id, email }, 'warning');
+    res.status(201).json({ id: created.id, firstName, lastName, email, inviteSent });
+  } catch (err) {
+    sendApiError(res, err);
   }
 });
 

@@ -20,7 +20,12 @@ import {
   MobileMoneyProviderResponse,
   InstitutionEligibility,
   Announcement,
-  AnalyticsRecentActivity
+  AnalyticsRecentActivity,
+  StaffPayment,
+  PaymentSummary,
+  PaymentMemberMatch,
+  ManualChange,
+  FinanceAccount
 } from '@/types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -680,7 +685,8 @@ class MemberService {
     billingPeriod: 'monthly' | 'yearly';
     paymentMethod?: string;
     category?: string;
-    recordPayment?: boolean;
+    /** Why the membership is being changed without a payment (required by the server, shown under Manual changes). */
+    reason: string;
   }): Promise<Subscription> {
     // Errors propagate so callers can show the real failure (no more false "success" toasts).
     return await fetchJson(`${API_BASE}/subscriptions`, {
@@ -714,6 +720,55 @@ class MemberService {
     } catch {
       return [];
     }
+  }
+
+  // ── Staff payments (finance records and confirms; admin reads, cancels and manages) ──
+  // Unlike getPayments these throw, so the screen can show "could not load" instead of an empty list.
+  private paymentQuery(params: Record<string, string | undefined>): string {
+    const url = new URL(`${API_BASE}/payments`, window.location.origin);
+    Object.entries(params).forEach(([k, v]) => { if (v) url.searchParams.set(k, v); });
+    return url.toString();
+  }
+  async getStaffPayments(params: Record<string, string | undefined> = {}): Promise<StaffPayment[]> {
+    return await fetchJson(this.paymentQuery(params));
+  }
+  async getPaymentSummary(): Promise<PaymentSummary> {
+    return await fetchJson(`${API_BASE}/payments/summary`);
+  }
+  async searchPaymentMembers(q: string): Promise<PaymentMemberMatch[]> {
+    return await fetchJson(`${API_BASE}/payments/member-search?q=${encodeURIComponent(q)}`);
+  }
+  async recordPayment(body: {
+    userId: string; kind: 'registration' | 'renewal'; amount: number; receivedAt: string; method: string;
+    methodDetail?: string; reference: string; payerName?: string; note?: string;
+  }): Promise<{ payment: StaffPayment; membershipHeld: boolean; overpaidBy: number }> {
+    return await fetchJson(`${API_BASE}/payments/record`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async confirmPayment(id: string): Promise<{ payment: StaffPayment; alreadyConfirmed: boolean; membershipHeld: boolean }> {
+    return await fetchJson(`${API_BASE}/payments/${encodeURIComponent(id)}/confirm`, { method: 'POST', body: '{}' });
+  }
+  async rejectPayment(id: string, reason: string): Promise<void> {
+    await fetchJson(`${API_BASE}/payments/${encodeURIComponent(id)}/reject`, { method: 'POST', body: JSON.stringify({ reason }) });
+  }
+  async cancelPayment(id: string, reason: string): Promise<{ membershipUnchanged: boolean }> {
+    return await fetchJson(`${API_BASE}/payments/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) });
+  }
+  async downloadPaymentsCsv(params: Record<string, string | undefined> = {}): Promise<Blob> {
+    const url = new URL(`${API_BASE}/payments/export`, window.location.origin);
+    Object.entries(params).forEach(([k, v]) => { if (v) url.searchParams.set(k, v); });
+    const token = getToken();
+    const res = await fetch(url.toString(), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error('The export could not be created.');
+    return await res.blob();
+  }
+  async getManualChanges(): Promise<ManualChange[]> {
+    return await fetchJson(`${API_BASE}/payments/manual-changes`);
+  }
+  async getFinanceAccounts(): Promise<FinanceAccount[]> {
+    return await fetchJson(`${API_BASE}/finance-accounts`);
+  }
+  async createFinanceAccount(body: { email: string; firstName: string; lastName: string }): Promise<{ inviteSent: boolean }> {
+    return await fetchJson(`${API_BASE}/finance-accounts`, { method: 'POST', body: JSON.stringify(body) });
   }
 
   async initiateMobileMoneyCollection(

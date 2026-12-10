@@ -1,6 +1,9 @@
 import { Permission, RolePermissions, UserRole } from '@/types';
 
 export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
+  // Finance sees only the Payments tab, notifications and its own profile. The server enforces this; these
+  // permissions only decide what the menu shows.
+  finance: ['settings:read'],
   admin: [
     // User Management
     'users:read',
@@ -109,6 +112,7 @@ export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Full system access with all permissions',
   member: 'Standard member access with limited permissions',
   guest: 'Read-only access with minimal permissions',
+  finance: 'Records and confirms payments; sees only Payments, notifications and their own profile',
 };
 
 export const getPermissionsForRole = (role: UserRole): Permission[] => {

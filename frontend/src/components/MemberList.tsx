@@ -129,6 +129,11 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
   // NOTE: this starts a fresh subscription period from today, as the old inline tier change did.
   const applyTierCategory = async (tier: string, category?: string) => {
     if (!selectedMember) return;
+    const reason = (window.prompt('Why is this change being made without a payment? (required, it is recorded under Manual changes)') || '').trim();
+    if (reason.length < 5) {
+      toast({ title: 'Not changed', description: 'A reason of at least 5 characters is required.', variant: 'destructive' });
+      return;
+    }
     try {
       const allTiers = await memberService.getMembershipConfig();
       const tierConfig = allTiers.find((t: any) => t.tier === tier);
@@ -139,6 +144,7 @@ export const MemberList = ({ members, onMemberSelect, onStatusChange, onDeleteMe
         amount: tierConfig.price,
         billingPeriod: tierConfig.billingPeriod,
         paymentMethod: 'Admin Override',
+        reason,
         ...(category ? { category } : {}),
       });
       toast({

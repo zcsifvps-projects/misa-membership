@@ -15,6 +15,10 @@ interface SidebarProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
   isAdmin: boolean;
+  /** Finance staff: Payments, Notifications and own profile only. */
+  isFinance?: boolean;
+  /** Reported payments waiting for finance (badge on the Payments item). */
+  waitingPayments?: number;
   canAccessMemberFeatures: boolean;
   hasPermission: (p: string) => boolean;
   certificate: Document | null;
@@ -29,7 +33,7 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
 }
 
-export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatures, hasPermission, certificate, logout, user, registrationStatus, isOpen = false, onClose, collapsed = false, onToggleCollapse }: SidebarProps) => {
+export const Sidebar = ({ activeTab, setActiveTab, isAdmin, isFinance = false, waitingPayments = 0, canAccessMemberFeatures, hasPermission, certificate, logout, user, registrationStatus, isOpen = false, onClose, collapsed = false, onToggleCollapse }: SidebarProps) => {
   const handleNav = (tab: string) => { setActiveTab(tab); onClose?.(); };
   const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
   const logoutButton = (
@@ -62,7 +66,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
 
   const groupFor: Record<string, string> = {
     members: 'members', approvals: 'members',
-    backup: 'system', audit: 'system',
+    backup: 'system', audit: 'system', 'finance-accounts': 'system', 'manual-changes': 'system',
     profile: 'settings', subscription: isAdmin ? 'settings' : '', settings: 'settings',
   };
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
@@ -102,7 +106,7 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
       </div>
       <nav className="flex-1 min-h-0 p-4 overflow-y-auto" aria-label="Dashboard menu">
         <div className="space-y-1">
-          <Button title="Overview" variant={activeTab === "overview" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("overview")}><LayoutDashboard className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Overview</span></Button>
+          {!isFinance && <Button title="Overview" variant={activeTab === "overview" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("overview")}><LayoutDashboard className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Overview</span></Button>}
 
           {isAdmin && (
             <div>
@@ -116,20 +120,29 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
             </div>
           )}
 
-          {!isAdmin && <Button title="Subscription" variant={activeTab === "subscription" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("subscription")}><CreditCard className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Subscription</span></Button>}
+          {!isAdmin && !isFinance && <Button title="Subscription" variant={activeTab === "subscription" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("subscription")}><CreditCard className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Subscription</span></Button>}
 
-          {!isAdmin && (!registrationStatus || registrationStatus === "draft" || registrationStatus === "requires_info") && <Button title="Submit KYC" variant={activeTab === "kyc" ? "default" : "ghost"} className="w-full justify-start text-amber-700 hover:text-amber-800 font-semibold" onClick={() => handleNav("kyc")}><ClipboardList className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Submit KYC</span></Button>}
+          {!isAdmin && !isFinance && (!registrationStatus || registrationStatus === "draft" || registrationStatus === "requires_info") && <Button title="Submit KYC" variant={activeTab === "kyc" ? "default" : "ghost"} className="w-full justify-start text-amber-700 hover:text-amber-800 font-semibold" onClick={() => handleNav("kyc")}><ClipboardList className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Submit KYC</span></Button>}
 
           {isAdmin && <Button title="Analytics" variant={activeTab === "analytics" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("analytics")}><BarChart3 className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Analytics</span></Button>}
-          {isAdmin && <Button title="Payments" variant={activeTab === "payments" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("payments")}><Coins className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Payments</span></Button>}
+          {(isAdmin || isFinance) && (
+            <Button title={waitingPayments > 0 ? `Payments (${waitingPayments} waiting)` : 'Payments'} variant={activeTab === "payments" ? "default" : "ghost"} className={itemCls()} onClick={() => handleNav("payments")}>
+              <Coins className="mr-3 h-4 w-4 shrink-0" /><span className="truncate sb-label">Payments</span>
+              {waitingPayments > 0 && (
+                <span aria-label={`${waitingPayments} waiting for confirmation`} className="sb-label ml-auto min-w-[1.25rem] rounded-full bg-misa-pending-tint px-1.5 text-center text-xs font-semibold leading-5 text-misa-pending-text">{waitingPayments}</span>
+              )}
+            </Button>
+          )}
 
-          {isAdmin && (hasPermission("system:backup") || hasPermission("audit:read")) && (
+          {isAdmin && (
             <div>
               <GroupHeader id="system" icon={<Server className="mr-3 h-4 w-4 shrink-0" />} label="System" />
               {isGroupOpen("system") && (
                 <div className="mt-1 space-y-1">
                   {hasPermission("system:backup") && <Button title="Backup &amp; DR" variant={activeTab === "backup" ? "default" : "ghost"} className={childCls(activeTab === "backup")} onClick={() => handleNav("backup")}><span className="truncate sb-label">Backup &amp; DR</span></Button>}
                   {hasPermission("audit:read") && <Button title="Audit Logs" variant={activeTab === "audit" ? "default" : "ghost"} className={childCls(activeTab === "audit")} onClick={() => handleNav("audit")}><span className="truncate sb-label">Audit Logs</span></Button>}
+                  <Button title="Finance accounts" variant={activeTab === "finance-accounts" ? "default" : "ghost"} className={childCls(activeTab === "finance-accounts")} onClick={() => handleNav("finance-accounts")}><span className="truncate sb-label">Finance accounts</span></Button>
+                  <Button title="Manual changes" variant={activeTab === "manual-changes" ? "default" : "ghost"} className={childCls(activeTab === "manual-changes")} onClick={() => handleNav("manual-changes")}><span className="truncate sb-label">Manual changes</span></Button>
                 </div>
               )}
             </div>

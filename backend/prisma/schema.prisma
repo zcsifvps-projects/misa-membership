@@ -64,6 +64,8 @@ model payment {
   confirmedById  String?
   confirmedAt    DateTime?
   rejectedReason String?   @db.Text
+  rejectedById   String?
+  rejectedAt     DateTime?
   cancelledById  String?
   cancelledAt    DateTime?
   cancelReason   String?   @db.Text

@@ -20,10 +20,12 @@ import { PaymentsTab } from '@/components/dashboard/PaymentsTab';
 import { NotificationsTab } from '@/components/dashboard/NotificationsTab';
 import { AnnouncementsTab } from '@/components/dashboard/AnnouncementsTab';
 import { SettingsTab } from '@/components/dashboard/SettingsTab';
+import { FinanceAccountsTab } from '@/components/dashboard/FinanceAccountsTab';
+import { ManualChangesTab } from '@/components/dashboard/ManualChangesTab';
 import { toast } from 'sonner';
 import { Megaphone as MegaphoneIcon, Menu } from 'lucide-react';
 // Tabs that KPI cards and other links can open through /dashboard?tab=...
-const LINKABLE_TABS = new Set(['overview', 'members', 'approvals', 'payments', 'analytics', 'announcements', 'subscription', 'profile', 'notifications']);
+const LINKABLE_TABS = new Set(['overview', 'members', 'approvals', 'payments', 'analytics', 'announcements', 'subscription', 'profile', 'notifications', 'finance-accounts', 'manual-changes']);
 
 const Dashboard = () => {
   usePageMeta({ title: 'Dashboard | MISA Zambia Membership Platform', path: '/dashboard', noindex: true });
@@ -31,7 +33,9 @@ const Dashboard = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState(() => {
     const t = new URLSearchParams(window.location.search).get('tab') || '';
-    return LINKABLE_TABS.has(t) ? t : 'overview';
+    if (LINKABLE_TABS.has(t)) return t;
+    // Finance staff have no overview: they land on Payments.
+    return user?.role === 'finance' ? 'payments' : 'overview';
   });
   // Status the Member Directory opens with ('all' or 'active'); the nonce remounts it so a KPI click always re-applies it.
   const [directoryNav, setDirectoryNav] = useState(() => {
@@ -107,6 +111,8 @@ const Dashboard = () => {
   });
 
   const isAdmin = hasRole(['admin']);
+  const isFinance = hasRole(['finance']);
+  const [waitingPayments, setWaitingPayments] = useState(0);
   const hasActiveSubscription =
     !!currentSubscription && new Date(currentSubscription.endDate).getTime() > Date.now();
   const canAccessMemberFeatures = isAdmin || hasActiveSubscription;
@@ -178,12 +184,24 @@ const Dashboard = () => {
   }, []);
   useEffect(() => {
     loadStats();
-    if (user && !isAdmin) {
+    if (user && !isAdmin && !isFinance) {
       loadCertificate();
       loadSubscriptionData();
     }
     loadAnnouncements();
-  }, [activeTab, isAdmin, loadAnnouncements, loadCertificate, loadStats, loadSubscriptionData, user]);
+  }, [activeTab, isAdmin, isFinance, loadAnnouncements, loadCertificate, loadStats, loadSubscriptionData, user]);
+
+  // Finance: how many reported payments are waiting. The report itself is the notification (badge on the Payments item).
+  const refreshWaiting = useCallback(() => {
+    if (!isFinance) return;
+    memberService.getPaymentSummary().then((s) => setWaitingPayments(s.waiting)).catch(() => {});
+  }, [isFinance]);
+  useEffect(() => {
+    refreshWaiting();
+    if (!isFinance) return;
+    const timer = setInterval(refreshWaiting, 60_000);
+    return () => clearInterval(timer);
+  }, [isFinance, refreshWaiting]);
 
   useEffect(() => {
     if (isAdmin) return;
@@ -200,11 +218,15 @@ const Dashboard = () => {
 
   // Members who have not submitted their application yet (draft), or whom MISA asked for more
   // information (requires_info), finish it in the registration wizard.
-  if (!isAdmin && (!user.registrationStatus || user.registrationStatus === 'draft' || user.registrationStatus === 'requires_info')) {
+  if (!isAdmin && !isFinance && (!user.registrationStatus || user.registrationStatus === 'draft' || user.registrationStatus === 'requires_info')) {
     return <Navigate to="/register" replace />;
   }
 
   const renderContent = () => {
+    // Finance sees only Payments, Notifications and its own profile (the server enforces the same limits).
+    if (isFinance && !['payments', 'notifications', 'profile'].includes(activeTab)) {
+      return <PaymentsTab role="finance" onChanged={refreshWaiting} />;
+    }
     const overviewTab = (
       <OverviewTab
         user={user}
@@ -237,7 +259,11 @@ const Dashboard = () => {
       case 'analytics':
         return isAdmin ? <AnalyticsTab stats={stats} /> : overviewTab;
       case 'payments':
-        return isAdmin ? <PaymentsTab /> : overviewTab;
+        return isAdmin ? <PaymentsTab role="admin" /> : isFinance ? <PaymentsTab role="finance" onChanged={refreshWaiting} /> : overviewTab;
+      case 'finance-accounts':
+        return isAdmin ? <FinanceAccountsTab /> : overviewTab;
+      case 'manual-changes':
+        return isAdmin ? <ManualChangesTab /> : overviewTab;
       case 'backup':
         return isAdmin ? <BackupManager /> : overviewTab;
       case 'audit':
@@ -259,7 +285,7 @@ const Dashboard = () => {
       case 'settings':
         return isAdmin ? <SettingsTab /> : <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} /><MyDataCard /></div>;
       case 'profile':
-        return <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} />{!isAdmin && <MyDataCard />}</div>;
+        return <div className="space-y-6"><MemberProfile isOwnProfile={true} userId={user.id} />{!isAdmin && !isFinance && <MyDataCard />}</div>;
       case 'certificate':
         return (
           <div className="space-y-6">
@@ -300,6 +326,8 @@ const Dashboard = () => {
         setActiveTab={goTab}
         user={user}
         isAdmin={isAdmin}
+        isFinance={isFinance}
+        waitingPayments={waitingPayments}
         canAccessMemberFeatures={canAccessMemberFeatures}
         hasPermission={hasPermission}
         certificate={certificate}

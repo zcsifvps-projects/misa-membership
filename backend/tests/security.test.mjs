@@ -93,6 +93,75 @@ test('PrimePay callbacks check credentials first, then ignore the payload in man
   }
 });
 
+const route = (method, path) => routes.find((x) => x.method === method && x.path === path);
+
+test('finance-only routes: record, confirm, reject and member search use requireFinance (admins cannot)', () => {
+  for (const [m, p] of [['POST', '/api/payments/record'], ['POST', '/api/payments/:id/confirm'], ['POST', '/api/payments/:id/reject'], ['GET', '/api/payments/member-search']]) {
+    const r = route(m, p);
+    assert.ok(r?.finance && !r.admin, `${m} ${p} must use requireFinance and not requireAdmin`);
+  }
+});
+
+test('admin-only routes: cancel, finance accounts and manual changes use requireAdmin (finance cannot)', () => {
+  for (const [m, p] of [['POST', '/api/payments/:id/cancel'], ['GET', '/api/payments/manual-changes'], ['GET', '/api/finance-accounts'], ['POST', '/api/finance-accounts']]) {
+    const r = route(m, p);
+    assert.ok(r?.admin && !r.finance, `${m} ${p} must use requireAdmin`);
+  }
+});
+
+test('read-only payment views (summary, export) are for staff only', () => {
+  for (const p of ['/api/payments/summary', '/api/payments/export']) assert.ok(route('GET', p)?.staff, `${p} must use requireStaff`);
+});
+
+test('requireFinance/requireStaff are used ONLY on payment routes, so finance cannot reach members, documents, applications, audit, backups, settings, announcements or stats', () => {
+  for (const r of routes.filter((x) => x.finance || x.staff)) {
+    assert.ok(r.path.startsWith('/api/payments'), `${r.method} ${r.path} must not be open to finance`);
+  }
+});
+
+test('payment list: members are pinned to their own payments, staff may filter', () => {
+  const body = SOURCE.split("app.get('/api/payments', authenticateToken")[1]?.slice(0, 1400) ?? '';
+  assert.match(body, /You can only view your own payments/);
+  assert.match(body, /userId: requester\.id/);
+});
+
+test('confirming is atomic and idempotent: it claims the row first, inside a transaction', () => {
+  const svc = fs.readFileSync(new URL('../src/paymentService.ts', import.meta.url), 'utf8');
+  assert.match(svc, /updateMany\(\{ where: \{ id: paymentId, status: 'reported', source: 'manual' \}/);
+  assert.match(SOURCE, /prisma\.\$transaction\(work\)/);
+  assert.match(SOURCE, /confirmInTx\(tx, /);
+});
+
+test('administrators cannot record payments through the old override route, and the override needs a reason', () => {
+  const body = SOURCE.split("app.post('/api/subscriptions', requireAdmin")[1]?.slice(0, 1600) ?? '';
+  assert.match(body, /Payments are recorded by Finance/);
+  assert.match(body, /overrideReason\.length < 5/);
+  assert.ok(!/prisma\.payment\.create/.test(body), 'the override route must not create payments');
+});
+
+test('cancel keeps the row and frees the reference; reject frees it too', () => {
+  const cancel = SOURCE.split("app.post('/api/payments/:id/cancel'")[1]?.slice(0, 1500) ?? '';
+  assert.match(cancel, /status: 'cancelled'/);
+  assert.match(cancel, /referenceKey: null/);
+  assert.ok(!/payment\.delete/.test(cancel), 'money is never deleted');
+  const reject = SOURCE.split("app.post('/api/payments/:id/reject'")[1]?.slice(0, 1500) ?? '';
+  assert.match(reject, /referenceKey: null/);
+});
+
+test('CSV export neutralises spreadsheet formulas', () => {
+  assert.match(SOURCE, /\^\[=\+\\-@\\t\\r\]/);
+});
+
+test('every record, confirm, reject, cancel and finance-account creation is audit-logged', () => {
+  for (const a of ['payment.recorded', 'payment.confirmed', 'payment.rejected', 'payment.cancelled', 'finance.account.created', 'subscription.override']) {
+    assert.ok(SOURCE.includes(`'${a}'`), `${a} must be written to the audit log`);
+  }
+});
+
+test('approval starts a held registration payment', () => {
+  assert.match(SOURCE, /activateHeldRegistrationPayment\(memberRecord\.id/);
+});
+
 test('finance and admin staff accounts are never counted as members', () => {
   assert.match(SOURCE, /role: \{ notIn: \['admin', 'finance'\] \}/);
   assert.ok(!/role: \{ not: 'admin' \}/.test(SOURCE), "no query may use role: { not: 'admin' } (finance would count as a member)");

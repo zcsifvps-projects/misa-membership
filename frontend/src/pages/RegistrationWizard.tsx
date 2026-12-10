@@ -902,10 +902,17 @@ const RegistrationWizard = () => {
                       <Field label="Phone" required><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.supervisorPhone} onChange={(e) => setKyc((p) => ({ ...p, supervisorPhone: formatPhoneInput(e.target.value) }))} /></Field>
                       <Field label="Email" required><Input type="email" value={kyc.supervisorEmail} onChange={setText('supervisorEmail')} /></Field>
                     </Section>
+
+                    <div className="order-5 flex justify-end">
+                      <Button onClick={handleToStep3} className={`h-11 w-full px-8 sm:w-auto ${navyButton}`}>
+                        Continue to Documents
+                      </Button>
+                    </div>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5">
+                  <div className="flex flex-col gap-4">
                   <Section title="Organisation Details">
                     <Field label="Organisation name" required><Input value={kyc.organization} onChange={setText('organization')} /></Field>
                     <Field label="Date established"><Input type="date" value={kyc.dateOfEstablishment} onChange={setText('dateOfEstablishment')} /></Field>
@@ -948,6 +955,9 @@ const RegistrationWizard = () => {
                     </Field>
                   </Section>
 
+                  </div>
+
+                  <div className="flex flex-col gap-4">
                   <Section title="Contact Information">
                     <Field label="Contact person" required><Input value={kyc.contactPerson} onChange={setText('contactPerson')} /></Field>
                     <Field label="Contact person position" required><Input value={kyc.contactPersonPosition} onChange={setText('contactPersonPosition')} /></Field>
@@ -957,14 +967,16 @@ const RegistrationWizard = () => {
                     <Field label="Secondary contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.secondaryContactPhone} onChange={(e) => setKyc((p) => ({ ...p, secondaryContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
                     <Field label="Secondary contact email" className="sm:col-span-2"><Input type="email" value={kyc.secondaryContactEmail} onChange={setText('secondaryContactEmail')} /></Field>
                   </Section>
+
+                    <div className="flex justify-end">
+                      <Button onClick={handleToStep3} className={`h-11 w-full px-8 sm:w-auto ${navyButton}`}>
+                        Continue to Documents
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              <div className="flex justify-end">
-                <Button onClick={handleToStep3} className={`h-11 w-full px-8 sm:w-auto ${navyButton}`}>
-                  Continue to Documents
-                </Button>
-              </div>
             </div>
           )}
         </div>

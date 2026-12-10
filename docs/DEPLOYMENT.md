@@ -29,6 +29,9 @@ With `NODE_ENV=production` the API refuses to start (and pm2 shows the reason in
 is shorter than 32 characters. Card payments additionally need `PRIMEPAY_CARD_BASE_URL`; there is no built-in card address.
 There is no demo seed any more: a fresh database gets only the real tiers (created on first start), the two admins
 (`npm run seed:admins`) and the certificate signatories (`npm run seed:cert`).
+A finance account can be created with an invite from System > Finance accounts (needs e-mail), or directly from the
+command line with a password you type: `cd backend && npm run seed:finance -- <email> <first name> <last name>`
+(run it again with just the e-mail to reset that finance password).
 
 ## 4. First build and start
     cd frontend && npm install --legacy-peer-deps && npm run build && cd ..

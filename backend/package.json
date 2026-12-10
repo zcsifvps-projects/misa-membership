@@ -16,6 +16,7 @@
     "fix-admin-tier": "ts-node src/fixAdminTier.ts",
     "seed:cert": "ts-node src/seedCertConfig.ts",
     "set-admin-password": "ts-node src/setAdminPassword.ts",
+    "seed:finance": "ts-node src/seedFinance.ts",
     "decrypt-backup": "ts-node src/decryptBackup.ts",
     "test:unit": "node --require ts-node/register --test tests/totp.test.ts tests/paymentRules.test.ts tests/paymentService.test.ts tests/emailTemplates.test.ts tests/paging.test.ts",
     "reset-2fa": "ts-node src/resetTwoFactor.ts"

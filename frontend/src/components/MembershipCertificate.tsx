@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Printer, Loader2 } from 'lucide-react';
+import { Download, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 
 interface MembershipCertificateProps {
@@ -29,22 +30,13 @@ export const MembershipCertificate = ({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [generating, setGenerating] = useState(false);
 
-  const handlePrintOrDownload = async () => {
-    const isNarrow = typeof window !== 'undefined' && window.matchMedia('(max-width: 820px)').matches;
-
-    if (!isNarrow) {
-      // Desktop/tablet: existing behavior, unchanged. @page landscape is honored reliably here.
-      window.print();
-      return;
-    }
-
-    // Mobile: bypass the OS print dialog entirely (unreliable — crops to portrait Letter).
-    // Instead of resizing the visible (scaled + clipped) wrapper, clone the actual certificate
-    // node into a detached, unconstrained container off-screen, capture THAT, then discard it.
-    // This sidesteps the parent scaling wrapper's fixed/shrunk height + overflow:hidden entirely.
+  // One click = the certificate is saved as an A4 landscape PDF, on every device. No print dialog.
+  // The certificate node is cloned into an unconstrained, invisible container at its true A4 size, captured,
+  // and written into the PDF; this sidesteps the on-screen scaling wrapper (fixed height + overflow:hidden).
+  const handleDownload = async () => {
     const original = wrapperRef.current?.querySelector('.certificate-outer') as HTMLElement | null;
     if (!original) {
-      window.print();
+      toast.error('The certificate is not ready yet. Please try again in a moment.');
       return;
     }
 
@@ -83,6 +75,8 @@ export const MembershipCertificate = ({
       // Give html2canvas the clone's real pixel size explicitly — without this it can default to
       // the phone's narrow viewport width (~400px) instead of the certificate's true ~1122px width,
       // squishing everything into a corner.
+      // Wait for the web fonts (the signature script font in particular), then for layout.
+      try { await document.fonts?.ready; } catch { /* older browsers: carry on */ }
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const rect = clone.getBoundingClientRect();
 
@@ -96,17 +90,18 @@ export const MembershipCertificate = ({
         scrollY: 0,
       });
 
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      // High-quality JPEG keeps the file around 1 MB (a PNG of the same capture is about 10 MB).
+      const imgData = canvas.toDataURL('image/jpeg', 0.92);
+      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
       const pageWidth = pdf.internal.pageSize.getWidth();
       const pageHeight = pdf.internal.pageSize.getHeight();
-      pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, pageHeight);
+      pdf.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
 
-      const safeName = (memberName || 'member').replace(/[^a-z0-9]+/gi, '_');
-      pdf.save(`MISA_Zambia_Certificate_${safeName}.pdf`);
+      const safeName = (memberName || 'member').replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
+      pdf.save(`MISA_Zambia_Certificate_${safeName || 'member'}.pdf`);
     } catch (err) {
-      console.error('Certificate PDF generation failed, falling back to print dialog:', err);
-      window.print();
+      console.error('Certificate PDF generation failed:', err);
+      toast.error('The certificate could not be saved as a PDF. Please refresh the page and try again.');
     } finally {
       if (stagingContainer && stagingContainer.parentNode) {
         stagingContainer.parentNode.removeChild(stagingContainer);
@@ -182,7 +177,7 @@ export const MembershipCertificate = ({
 
       <div className="flex flex-wrap justify-center gap-4 mt-6 mb-8 print:hidden no-print">
         <Button
-          onClick={handlePrintOrDownload}
+          onClick={handleDownload}
           disabled={generating}
           className="bg-slate-900 hover:bg-slate-800 text-white min-w-[160px] h-12 gap-2 shadow-lg transition-all hover:-translate-y-1"
         >
@@ -193,8 +188,8 @@ export const MembershipCertificate = ({
             </>
           ) : (
             <>
-              <Printer className="w-5 h-5" />
-              Print / PDF
+              <Download className="w-5 h-5" />
+              Download PDF
             </>
           )}
         </Button>

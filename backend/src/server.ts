@@ -3,7 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
-import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey } from './paymentRules';
+import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey, renewalWindow } from './paymentRules';
 import { screenIndividualApplicant } from './eligibility';
 import { ApiError, applyPaymentToMembership, assignMemberNumberTx, confirmInTx } from './paymentService';
 import https from 'https';
@@ -21,9 +21,10 @@ import multer from 'multer';
 import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapCollectionStatus, type PrimePayCallbackPayload } from './primePayIntegration';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
-import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, membershipExpiredEmail, accountDeletedEmail } from './emailTemplates';
+import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, membershipExpiredEmail, accountDeletedEmail, adminApplicationSubmittedEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 import { readPageRequest, clampPage, pageResult, endOfDayIfDateOnly } from './paging';
+import { ORG_SETTINGS_KEY, OrgSettings, readOrgSettings, validateOrgSettings, reminderStages, twoFactorRequiredFor, notifyKey, readNotifySettings, NotifySettings } from './orgSettings';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
@@ -165,6 +166,21 @@ app.use('/api', rateLimit({
   legacyHeaders: false,
 }));
 
+// ─── Organisation settings (Settings > Organisation settings) ─────────────────────────────────────
+// Read on most requests (two-step policy), so cached for 30 seconds; a save clears the cache at once.
+let orgSettingsCache: { at: number; value: OrgSettings } | null = null;
+const getOrgSettings = async (): Promise<OrgSettings> => {
+  if (orgSettingsCache && Date.now() - orgSettingsCache.at < 30_000) return orgSettingsCache.value;
+  const row = await prisma.systemconfig.findUnique({ where: { key: ORG_SETTINGS_KEY } });
+  const value = readOrgSettings(row?.value);
+  orgSettingsCache = { at: Date.now(), value };
+  return value;
+};
+const getNotifySettings = async (userId: string): Promise<NotifySettings> => {
+  const row = await prisma.systemconfig.findUnique({ where: { key: notifyKey(userId) } });
+  return readNotifySettings(row?.value);
+};
+
 // ─── Authentication ──────────────────────────────────────────────────────────────────────────────
 const JWT_ISSUER = 'misa-membership';
 const JWT_AUDIENCE = 'misa-members';
@@ -182,7 +198,7 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 12);
 const adminAllowedIps = new Set((process.env.ADMIN_ALLOWED_IPS || '').split(',').map((s) => s.trim()).filter(Boolean));
 const adminNetworkAllowed = (req: express.Request): boolean => adminAllowedIps.size === 0 || adminAllowedIps.has(req.ip || '');
 
-type SessionUser = { id: string; email: string; role: string; membershipStatus: string };
+type SessionUser = { id: string; email: string; role: string; membershipStatus: string; totpEnabled: boolean };
 
 // Checks signature, issuer, audience and expiry, then that the account still exists and that the token was
 // issued after the last password reset. The role comes from the database on every request, so removing
@@ -193,11 +209,11 @@ const verifySession = async (token: string): Promise<SessionUser | null> => {
     if (!payload?.id) return null;
     const account = await prisma.user.findUnique({
       where: { id: String(payload.id) },
-      select: { id: true, email: true, role: true, membershipStatus: true, tokenValidAfter: true },
+      select: { id: true, email: true, role: true, membershipStatus: true, tokenValidAfter: true, totpEnabled: true },
     });
     if (!account) return null;
     if (account.tokenValidAfter && (payload.iat || 0) * 1000 < account.tokenValidAfter.getTime()) return null;
-    return { id: account.id, email: account.email, role: account.role, membershipStatus: account.membershipStatus };
+    return { id: account.id, email: account.email, role: account.role, membershipStatus: account.membershipStatus, totpEnabled: !!account.totpEnabled };
   } catch {
     return null;
   }
@@ -214,6 +230,24 @@ const authenticateToken = async (req: express.Request, res: express.Response, ne
   if (!session) {
     res.status(403).json({ error: 'Invalid or expired token' });
     return;
+  }
+  // A deactivated finance account cannot do anything (its sessions were also ended when it was deactivated).
+  if (session.role === 'finance' && session.membershipStatus === 'inactive') {
+    res.status(403).json({ code: 'ACCOUNT_DEACTIVATED', error: 'This account has been deactivated. Contact an administrator.' });
+    return;
+  }
+  // Organisation policy "two-step sign-in required": until it is on, the account can only set it up and see itself.
+  if ((session.role === 'admin' || session.role === 'finance') && !session.totpEnabled) {
+    try {
+      if (twoFactorRequiredFor(await getOrgSettings(), session.role)) {
+        const path = (req.originalUrl || '').split('?')[0];
+        const allowed = path === '/api/auth/me' || path === '/api/auth/logout' || path.startsWith('/api/auth/2fa/') || path.startsWith('/api/me/security') || path === '/api/config/org';
+        if (!allowed) {
+          res.status(403).json({ code: 'TWO_FACTOR_SETUP_REQUIRED', error: 'Turn on two-step sign-in in My account before continuing. MISA requires it for your role.' });
+          return;
+        }
+      }
+    } catch { /* settings unreadable: do not lock people out */ }
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (req as any).user = session;
@@ -479,6 +513,9 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     if (user.role === 'admin' && !adminNetworkAllowed(req)) {
       return res.status(403).json({ error: 'Admin sign-in is not allowed from this network.' });
     }
+    if (user.role === 'finance' && user.membershipStatus === 'inactive') {
+      return res.status(403).json({ code: 'ACCOUNT_DEACTIVATED', error: 'This account has been deactivated. Contact an administrator.' });
+    }
 
     // Second step for accounts with two-factor sign-in turned on: a 6-digit app code, or a one-time recovery code.
     if (user.totpEnabled && user.totpSecret) {
@@ -516,7 +553,11 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       data: { lastLogin: loginTime }
     });
 
-    // Generate JWT token
+    // Generate JWT token. Staff sign-ins last as long as Organisation settings say (default 12 h); members 12 h.
+    const isStaffLogin = user.role === 'admin' || user.role === 'finance';
+    const signOptions: jwt.SignOptions = isStaffLogin
+      ? { ...JWT_SIGN_OPTIONS, expiresIn: `${(await getOrgSettings()).staffSessionHours}h` }
+      : JWT_SIGN_OPTIONS;
     const token = jwt.sign(
       {
         id: user.id,
@@ -525,7 +566,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
         membershipStatus: user.membershipStatus
       },
       JWT_SECRET,
-      JWT_SIGN_OPTIONS
+      signOptions
     );
 
     // Log login
@@ -639,7 +680,11 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json({ user: userData });
+    // Staff whose role requires two-step sign-in and who have not turned it on yet: the app shows only My account.
+    const session = (req as any).user as SessionUser; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const twoFactorSetupRequired = (userData.role === 'admin' || userData.role === 'finance') && !session.totpEnabled
+      && twoFactorRequiredFor(await getOrgSettings(), userData.role);
+    res.json({ user: { ...userData, twoFactorEnabled: session.totpEnabled, twoFactorSetupRequired } });
   } catch (err) {
     res.status(500).json({ error: 'Failed to get user data' });
   }
@@ -1205,6 +1250,16 @@ app.post('/api/members', requireAdmin, async (req, res) => {
     if (!body.membershipTier || String(body.membershipTier).trim() === '') {
       return res.status(400).json({ error: 'membershipTier is required' });
     }
+    // How the membership starts:
+    //  - 'awaiting_payment' (default): the account is created and approved, but there is NO membership yet. Finance
+    //    records the payment (with the date the money was received) and that starts the membership, issues the member
+    //    number and the receipt, exactly like any other member. Administrators never record payments.
+    //  - 'complimentary': no fee is charged (e.g. honorary or staff membership). A reason is required and logged.
+    const membershipStart = body.membershipStart === 'complimentary' ? 'complimentary' : 'awaiting_payment';
+    const complimentaryReason = typeof body.complimentaryReason === 'string' ? body.complimentaryReason.trim().slice(0, 500) : '';
+    if (membershipStart === 'complimentary' && complimentaryReason.length < 5) {
+      return res.status(400).json({ error: 'Give the reason this membership is free of charge (at least 5 characters).' });
+    }
 
     const data: Record<string, unknown> = { id: uuidv4() };
     for (const key of MEMBER_CREATE_FIELDS) {
@@ -1221,25 +1276,25 @@ app.post('/api/members', requireAdmin, async (req, res) => {
       if (!isNaN(dob.getTime())) data.dateOfBirth = dob;
     }
 
-    // The account and its first (complimentary) subscription are created together or not at all.
-    const newMember = await prisma.$transaction(async (tx) => {
+    // The account and (for a complimentary membership) its subscription and member number are created together.
+    const newMember = await withReceiptRetry(async (tx) => {
       const created = await tx.user.create({ data: data as Prisma.userCreateInput });
-      if (created.membershipTier) {
-        const endDate = new Date();
-        endDate.setFullYear(endDate.getFullYear() + 1);
-        await tx.subscription.create({
-          data: {
-            id: uuidv4(),
-            userId: created.id,
-            tier: created.membershipTier,
-            amount: 0, // added by an administrator without a payment (logged below as complimentary)
-            endDate,
-            updatedAt: new Date(),
-            status: 'active'
-          }
-        });
-      }
-      return created;
+      if (membershipStart !== 'complimentary') return created;
+      const endDate = new Date();
+      endDate.setFullYear(endDate.getFullYear() + 1);
+      await tx.subscription.create({
+        data: {
+          id: uuidv4(),
+          userId: created.id,
+          tier: created.membershipTier,
+          amount: 0, // free of charge: there is no payment row, so it never appears in revenue or exports
+          endDate,
+          updatedAt: new Date(),
+          status: 'active'
+        }
+      });
+      await assignMemberNumberTx(tx, created.id, null);
+      return tx.user.update({ where: { id: created.id }, data: { membershipStatus: 'active' } });
     });
     
     // Log the action
@@ -1253,12 +1308,13 @@ app.post('/api/members', requireAdmin, async (req, res) => {
       targetId: newMember.id,
       targetType: 'member',
       targetName: `${newMember.firstName} ${newMember.lastName}`,
-      description: `Manually created member ${newMember.firstName} ${newMember.lastName}`,
+      description: `Manually created member ${newMember.firstName} ${newMember.lastName} (${membershipStart === 'complimentary' ? 'complimentary membership' : 'awaiting payment: finance records it'})`,
+      metadata: { membershipStart },
       severity: 'info'
     });
     
-    // The initial complimentary subscription was created in the same transaction as the account (above).
-    if (newMember.membershipTier) {
+    // The complimentary subscription was created in the same transaction as the account (above).
+    if (membershipStart === 'complimentary') {
       await logAction({
         action: 'subscription.complimentary',
         category: 'subscription',
@@ -1269,8 +1325,8 @@ app.post('/api/members', requireAdmin, async (req, res) => {
         targetId: newMember.id,
         targetType: 'member',
         targetName: `${newMember.firstName} ${newMember.lastName}`,
-        description: `Created initial complimentary subscription (${newMember.membershipTier}) for ${newMember.firstName} ${newMember.lastName}`,
-        metadata: { reason: 'Member added by an administrator without a payment' },
+        description: `Complimentary ${newMember.membershipTier} membership for ${newMember.firstName} ${newMember.lastName}. Reason: ${complimentaryReason}`,
+        metadata: { reason: complimentaryReason },
         severity: 'info'
       });
     }
@@ -1844,6 +1900,9 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
       return { newApp: saved, firstSubmission: !awaitingInfo && priorApplications === 0 };
     });
 
+    // Administrators who want it are told about every submission and resubmission (My account > E-mail notifications).
+    if (!actorIsAdmin) notifyAdminsOfApplication(`${newApp.firstName} ${newApp.lastName}`.trim(), !firstSubmission).catch(() => {});
+
     // Welcome email on the first submission only, after the commit (non-blocking; skipped if SMTP is not configured).
     if (firstSubmission) {
       try {
@@ -2258,9 +2317,11 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
           AND: [memberWhere, { createdAt: { gte: monthStart } }]
         }
       }),
+      // Revenue belongs to the month the money was RECEIVED (receivedAt), not the day it was typed in; older online
+      // payments without receivedAt fall back to createdAt. Same rule as Payments, its summary and the CSV export.
       prisma.payment.findMany({
-        where: { createdAt: { gte: yearStart } },
-        select: { amount: true, status: true, createdAt: true }
+        where: { OR: [{ receivedAt: { gte: yearStart } }, { receivedAt: null, createdAt: { gte: yearStart } }] },
+        select: { amount: true, status: true, createdAt: true, receivedAt: true }
       })
     ]);
 
@@ -2348,7 +2409,7 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
       0
     );
     const revenueThisMonth = completedPaymentsThisYear
-      .filter((payment) => payment.createdAt >= monthStart)
+      .filter((payment) => (payment.receivedAt ?? payment.createdAt) >= monthStart)
       .reduce((sum, payment) => sum + payment.amount, 0);
 
     const expiringSoonCount = await prisma.subscription.count({
@@ -3133,6 +3194,16 @@ const sendPaymentEmail = (to: string, e: { subject: string; html: string }) => {
 // Finance is told by email when a member reports a payment (and sees the badge and the queue). At most one email per
 // finance person every two minutes, so a burst of reports cannot flood an inbox; the email says how many are waiting.
 const financeNotifiedAt = new Map<string, number>();
+const notifyAdminsOfApplication = async (applicantName: string, resubmitted: boolean) => {
+  const admins = await prisma.user.findMany({ where: { role: 'admin' }, select: { id: true, firstName: true, email: true } });
+  const waiting = await prisma.registrationapplication.count({ where: { status: { in: ['submitted', 'under_review'] } } });
+  for (const a of admins) {
+    if (!(await getNotifySettings(a.id)).applicationSubmitted) continue;
+    const e = adminApplicationSubmittedEmail(a.firstName, applicantName, resubmitted, waiting);
+    sendEmail(a.email, e.subject, e.html).catch(() => {});
+  }
+};
+
 const notifyFinanceOfReport = async (memberName: string, amount: number, reference: string) => {
   try {
     const staff = await prisma.user.findMany({ where: { role: 'finance', membershipStatus: 'active' }, select: { id: true, firstName: true, lastName: true, email: true } });
@@ -3140,6 +3211,7 @@ const notifyFinanceOfReport = async (memberName: string, amount: number, referen
     const waiting = await prisma.payment.count({ where: { status: 'reported', source: 'manual' } });
     const now = Date.now();
     for (const f of staff) {
+      if (!(await getNotifySettings(f.id)).paymentReported) continue; // turned off in My account
       if (now - (financeNotifiedAt.get(f.id) || 0) < 2 * 60 * 1000) continue;
       financeNotifiedAt.set(f.id, now);
       sendPaymentEmail(f.email, financePaymentReportedEmail(`${f.firstName} ${f.lastName}`.trim(), memberName, amount, reference, waiting));
@@ -3150,6 +3222,16 @@ const notifyFinanceOfReport = async (memberName: string, amount: number, referen
 };
 
 // The member's own fee, computed on the server (the form shows it; it is never taken from the browser).
+// End date of the member's latest membership (active or expired; cancelled ones were replaced). null = none yet.
+const latestMembershipEnd = async (userId: string): Promise<Date | null> => {
+  const latest = await prisma.subscription.findFirst({
+    where: { userId, status: { in: ['active', 'expired'] } },
+    orderBy: { endDate: 'desc' },
+    select: { endDate: true },
+  });
+  return latest?.endDate ?? null;
+};
+
 app.get('/api/payments/due', authenticateToken, async (req, res) => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -3158,15 +3240,25 @@ app.get('/api/payments/due', authenticateToken, async (req, res) => {
     const u = await prisma.user.findUnique({ where: { id: requester.id }, include: { _count: { select: { subscriptions: true } } } });
     if (!u) return res.status(404).json({ error: 'Account not found' });
     const open = await prisma.payment.count({ where: { userId: u.id, status: 'reported' } });
+    const isRenewal = u._count.subscriptions > 0;
+    const org = await getOrgSettings();
+    const w = renewalWindow(await latestMembershipEnd(u.id), new Date(), org.renewalWindowDays);
     res.json({
       amountDue: await feeDueForUser(u),
-      kind: u._count.subscriptions > 0 ? 'renewal' : 'registration',
+      kind: isRenewal ? 'renewal' : 'registration',
       isAssociate: !!u.isAssociate,
       membershipTier: u.membershipTier,
       memberNumber: u.memberNumber,
-      canReport: u.registrationStatus === 'approved' || u._count.subscriptions > 0,
+      // A renewal can be reported only from RENEWAL_WINDOW_DAYS before the end date (or after it has ended).
+      canReport: (u.registrationStatus === 'approved' || isRenewal) && (!isRenewal || w.open),
       openReports: open,
       maxOpenReports: MAX_OPEN_REPORTS,
+      membershipEndDate: w.endDate ? w.endDate.toISOString() : null,
+      renewalOpensAt: w.opensAt ? w.opensAt.toISOString() : null,
+      renewalOpen: !isRenewal || w.open,
+      membershipExpired: w.expired,
+      daysLeft: w.daysLeft,
+      renewalWindowDays: org.renewalWindowDays,
     });
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
@@ -3205,6 +3297,13 @@ app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumen
     if (!user) { discard(); throw new ApiError(404, 'Account not found'); }
     const isRenewal = user._count.subscriptions > 0;
     if (!isRenewal && user.registrationStatus !== 'approved') { discard(); throw new ApiError(409, 'You can pay once your application has been approved.'); }
+    if (isRenewal) {
+      const w = renewalWindow(await latestMembershipEnd(user.id), new Date(), (await getOrgSettings()).renewalWindowDays);
+      if (!w.open && w.opensAt) {
+        discard();
+        throw new ApiError(409, `Your membership runs until ${w.endDate!.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}. Renewal opens on ${w.opensAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.`, 'RENEWAL_NOT_OPEN');
+      }
+    }
     if (await prisma.payment.count({ where: { userId: user.id, status: 'reported' } }) >= MAX_OPEN_REPORTS) {
       discard(); throw new ApiError(409, `You already have ${MAX_OPEN_REPORTS} payments waiting for confirmation. Please wait for finance to confirm them.`);
     }
@@ -3316,7 +3415,7 @@ app.post('/api/payments/record', requireFinance, async (req, res) => {
     await auditPayment(req, 'payment.recorded', `Recorded ${kind} payment of ZMW ${amount.toFixed(2)} for ${member.firstName} ${member.lastName} (${result.payment.receiptNumber})`,
       { id: paymentId, name: result.payment.receiptNumber || paymentId },
       { kind, amount, reference: String(b.reference).trim(), receivedAt: receivedAt.toISOString(), membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
-    sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber }));
+    sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber, footer: (await getOrgSettings()).receiptFooter }));
     res.status(201).json({ payment: result.payment, membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
   } catch (err) {
     sendApiError(res, err);
@@ -3334,7 +3433,7 @@ app.post('/api/payments/:id/confirm', requireFinance, async (req, res) => {
     const result = await withReceiptRetry((tx) => confirmInTx(tx, req.params.id, actor.id, due));
     if (!result.already) {
       await activateMembershipCertificate(pre.userId, result.applied?.endDate ?? null);
-      sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: result.payment.kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber }));
+      sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: result.payment.kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber, footer: (await getOrgSettings()).receiptFooter }));
       await auditPayment(req, 'payment.confirmed', `Confirmed payment of ZMW ${result.payment.amount.toFixed(2)} for ${pre.user.firstName} ${pre.user.lastName} (${result.payment.receiptNumber})`,
         { id: pre.id, name: result.payment.receiptNumber || pre.id }, { membershipHeld: !!result.applied?.held, reference: pre.reference });
     }
@@ -3392,7 +3491,7 @@ app.post('/api/payments/:id/cancel', requireAdmin, async (req, res) => {
 app.get('/api/payments/export', requireStaff, async (req, res) => {
   try {
     const payments = await prisma.payment.findMany({
-      where: buildPaymentFilter(req.query), orderBy: { createdAt: 'desc' }, take: 5000,
+      where: buildPaymentFilter(req.query), orderBy: [{ receivedAt: 'desc' }, { createdAt: 'desc' }], take: 5000,
       include: { user: { select: { firstName: true, lastName: true, email: true, memberNumber: true } } },
     });
     const ids = [...new Set(payments.flatMap((p) => [p.recordedById, p.confirmedById]).filter((v): v is string => !!v))];
@@ -3430,8 +3529,8 @@ app.get('/api/payments/manual-changes', requireAdmin, async (_req, res) => {
 // Admin creates finance accounts (never public registration). The person gets an email link to set their own password.
 app.get('/api/finance-accounts', requireAdmin, async (_req, res) => {
   try {
-    const rows = await prisma.user.findMany({ where: { role: 'finance' }, select: { id: true, firstName: true, lastName: true, email: true, createdAt: true, password: true }, orderBy: { createdAt: 'asc' } });
-    res.json(rows.map(({ password, ...r }) => ({ ...r, passwordSet: !!password })));
+    const rows = await prisma.user.findMany({ where: { role: 'finance' }, select: { id: true, firstName: true, lastName: true, email: true, createdAt: true, password: true, membershipStatus: true, totpEnabled: true, lastLogin: true }, orderBy: { createdAt: 'asc' } });
+    res.json(rows.map(({ password, membershipStatus, totpEnabled, ...r }) => ({ ...r, passwordSet: !!password, active: membershipStatus !== 'inactive', twoFactorEnabled: !!totpEnabled })));
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }
@@ -3466,6 +3565,115 @@ app.post('/api/finance-accounts', requireAdmin, async (req, res) => {
   } catch (err) {
     sendApiError(res, err);
   }
+});
+
+// Finance account controls (admin): deactivate (ends their sessions at once), reactivate, resend the set-password link.
+const findFinanceAccount = async (id: string) => {
+  const u = await prisma.user.findUnique({ where: { id } });
+  if (!u || u.role !== 'finance') throw new ApiError(404, 'Finance account not found');
+  return u;
+};
+app.post('/api/finance-accounts/:id/deactivate', requireAdmin, async (req, res) => {
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    if (reason.length < 5) throw new ApiError(400, 'Give a reason (at least 5 characters).');
+    const u = await findFinanceAccount(req.params.id);
+    await prisma.user.update({ where: { id: u.id }, data: { membershipStatus: 'inactive', tokenValidAfter: new Date(), resetToken: null, resetTokenExpiry: null } });
+    await auditPayment(req, 'finance.account.deactivated', `Deactivated finance account ${u.firstName} ${u.lastName} (${u.email}). Reason: ${reason}`, null, { financeUserId: u.id, reason }, 'warning');
+    res.json({ success: true });
+  } catch (err) { sendApiError(res, err); }
+});
+app.post('/api/finance-accounts/:id/reactivate', requireAdmin, async (req, res) => {
+  try {
+    const u = await findFinanceAccount(req.params.id);
+    await prisma.user.update({ where: { id: u.id }, data: { membershipStatus: 'active' } });
+    await auditPayment(req, 'finance.account.reactivated', `Reactivated finance account ${u.firstName} ${u.lastName} (${u.email})`, null, { financeUserId: u.id }, 'warning');
+    res.json({ success: true });
+  } catch (err) { sendApiError(res, err); }
+});
+app.post('/api/finance-accounts/:id/resend-invite', requireAdmin, async (req, res) => {
+  try {
+    const u = await findFinanceAccount(req.params.id);
+    if (u.membershipStatus === 'inactive') throw new ApiError(409, 'Reactivate the account first.');
+    if (!isEmailConfigured()) throw new ApiError(409, 'E-mail is not set up on this server, so no link can be sent. Use npm run seed:finance on the server instead.');
+    await sendSetPasswordInvite(u);
+    await auditPayment(req, 'finance.account.invite_resent', `Sent a new set-password link to finance account ${u.email}`, null, { financeUserId: u.id }, 'info');
+    res.json({ success: true });
+  } catch (err) { sendApiError(res, err); }
+});
+
+// ─── Organisation settings (admin changes, staff read) ───────────────────────────────────────────
+app.get('/api/config/org', requireStaff, async (_req, res) => {
+  try { res.json(await getOrgSettings()); } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+app.put('/api/config/org', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    orgSettingsCache = null;
+    const current = await getOrgSettings();
+    const { value, errors } = validateOrgSettings((req.body || {}) as Record<string, unknown>, current);
+    if (errors.length) return res.status(400).json({ error: errors.join(' '), errors });
+    // Never let an administrator require two-step sign-in for admins while their own is off (they would be stopped at once).
+    if (value.require2faAdmin && !current.require2faAdmin) {
+      const me = await prisma.user.findUnique({ where: { id: actor.userId }, select: { totpEnabled: true } });
+      if (!me?.totpEnabled) return res.status(409).json({ error: 'Turn on your own two-step sign-in (My account) before requiring it for all administrators.' });
+    }
+    const changed = (Object.keys(value) as Array<keyof OrgSettings>).filter((k) => value[k] !== current[k]);
+    if (changed.length === 0) return res.json(value);
+    await setSystemConfig(ORG_SETTINGS_KEY, JSON.stringify(value), actor.userId);
+    orgSettingsCache = null;
+    await logAction({
+      action: 'config.org.updated', category: 'system',
+      userId: actor.userId, userName: actor.userName, userEmail: actor.userEmail, userRole: 'admin',
+      description: `Organisation settings changed: ${changed.map((k) => `${k} ${JSON.stringify(current[k])} → ${JSON.stringify(value[k])}`).join('; ')}`.slice(0, 1900),
+      metadata: { changed, before: Object.fromEntries(changed.map((k) => [k, current[k]])), after: Object.fromEntries(changed.map((k) => [k, value[k]])) },
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'warning',
+    });
+    res.json(value);
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+// ─── My account: security and e-mail notifications (any signed-in staff member, about themselves only) ──
+app.get('/api/me/security/sign-ins', authenticateToken, async (req, res) => {
+  try {
+    const me = (req as any).user as SessionUser; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const rows = await prisma.auditlog.findMany({
+      where: { userId: me.id, action: { in: ['user.login', 'auth.2fa.failed', 'auth.2fa.recovery_used', 'auth.sessions.revoked'] } },
+      orderBy: { timestamp: 'desc' },
+      take: 10,
+      select: { id: true, action: true, timestamp: true, ipAddress: true, userAgent: true },
+    });
+    res.json(rows);
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+// Ends every other session: tokens issued before this moment stop working. This browser gets a fresh token.
+app.post('/api/me/security/sign-out-others', authenticateToken, async (req, res) => {
+  try {
+    const me = (req as any).user as SessionUser; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const cutoff = new Date(Math.floor(Date.now() / 1000) * 1000); // whole second, so the new token (same second) stays valid
+    const u = await prisma.user.update({ where: { id: me.id }, data: { tokenValidAfter: cutoff } });
+    const isStaffUser = u.role === 'admin' || u.role === 'finance';
+    const token = jwt.sign({ id: u.id, email: u.email, role: u.role, membershipStatus: u.membershipStatus }, JWT_SECRET,
+      isStaffUser ? { ...JWT_SIGN_OPTIONS, expiresIn: `${(await getOrgSettings()).staffSessionHours}h` } : JWT_SIGN_OPTIONS);
+    await logAction({ action: 'auth.sessions.revoked', category: 'auth', userId: u.id, userName: `${u.firstName} ${u.lastName}`, userEmail: u.email, userRole: u.role, description: 'Signed out of all other devices', ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info' });
+    res.json({ token });
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+app.get('/api/me/notification-settings', requireStaff, async (req, res) => {
+  try { res.json(await getNotifySettings((req as any).user.id)); } catch (err) { res.status(500).json({ error: publicError(err) }); } // eslint-disable-line @typescript-eslint/no-explicit-any
+});
+app.put('/api/me/notification-settings', requireStaff, async (req, res) => {
+  try {
+    const me = (req as any).user as SessionUser; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const current = await getNotifySettings(me.id);
+    const b = (req.body || {}) as Record<string, unknown>;
+    const next: NotifySettings = {
+      paymentReported: typeof b.paymentReported === 'boolean' ? b.paymentReported : current.paymentReported,
+      applicationSubmitted: typeof b.applicationSubmitted === 'boolean' ? b.applicationSubmitted : current.applicationSubmitted,
+    };
+    await setSystemConfig(notifyKey(me.id), JSON.stringify(next), me.id);
+    res.json(next);
+  } catch (err) { res.status(500).json({ error: publicError(err) }); }
 });
 
 // ─── PrimePay Mobile Money ───────────────────────────────────────────────────
@@ -4272,8 +4480,8 @@ app.delete('/api/me', authenticateToken, loginLimiter, async (req, res) => {
   }
 });
 
-// ─── Admin two-factor sign-in: set up, turn on, turn off ─────────────────────────────────────────────
-app.get('/api/auth/2fa/status', requireAdmin, async (req, res) => {
+// ─── Staff (admin and finance) two-factor sign-in: set up, turn on, turn off ─────────────────────────────────────────────
+app.get('/api/auth/2fa/status', requireStaff, async (req, res) => {
   try {
     const u = await prisma.user.findUnique({ where: { id: (req as any).user.id }, select: { totpEnabled: true, totpRecoveryCodes: true } });
     let remaining = 0;
@@ -4283,7 +4491,7 @@ app.get('/api/auth/2fa/status', requireAdmin, async (req, res) => {
 });
 
 // Step 1: create a secret (not active yet) and return it for the authenticator app.
-app.post('/api/auth/2fa/setup', requireAdmin, async (req, res) => {
+app.post('/api/auth/2fa/setup', requireStaff, async (req, res) => {
   try {
     const id = (req as any).user.id as string;
     const u = await prisma.user.findUnique({ where: { id } });
@@ -4296,7 +4504,7 @@ app.post('/api/auth/2fa/setup', requireAdmin, async (req, res) => {
 });
 
 // Step 2: prove the app works by entering a code; only then is it switched on. Recovery codes are shown once.
-app.post('/api/auth/2fa/enable', requireAdmin, loginLimiter, async (req, res) => {
+app.post('/api/auth/2fa/enable', requireStaff, loginLimiter, async (req, res) => {
   try {
     const id = (req as any).user.id as string;
     const u = await prisma.user.findUnique({ where: { id } });
@@ -4312,11 +4520,12 @@ app.post('/api/auth/2fa/enable', requireAdmin, loginLimiter, async (req, res) =>
   } catch (err) { res.status(500).json({ error: publicError(err) }); }
 });
 
-app.post('/api/auth/2fa/disable', requireAdmin, loginLimiter, async (req, res) => {
+app.post('/api/auth/2fa/disable', requireStaff, loginLimiter, async (req, res) => {
   try {
     const id = (req as any).user.id as string;
     const u = await prisma.user.findUnique({ where: { id } });
     if (!u || !u.totpEnabled || !u.totpSecret) return res.status(400).json({ error: 'Two-factor sign-in is not on.' });
+    if (twoFactorRequiredFor(await getOrgSettings(), u.role)) return res.status(409).json({ error: 'MISA requires two-step sign-in for your role, so it cannot be turned off. An administrator can reset it with npm run reset-2fa if you lose your phone.' });
     const passwordOk = !!u.password && (await bcrypt.compare(String(req.body?.password ?? ''), u.password));
     let codeOk = false;
     try { codeOk = verifyTotp(decryptSecret(u.totpSecret, TOTP_KEY), String(req.body?.code ?? '')); } catch { /* unreadable secret */ }
@@ -4674,7 +4883,7 @@ app.delete('/api/audit', requireAdmin, (_req, res) => {
 // a membership lapses without a renewal. renewalReminderStage on the subscription records what was sent:
 // 0 = nothing, 1 = (old 30-day reminder, no longer sent), 2 = 7-day reminder, 3 = expired notice.
 // A renewal resets it to 0 (paymentService.applyPaymentToMembership).
-const RENEWAL_STAGES = [{ stage: 2, days: 7 }];
+// The schedule comes from Organisation settings (default: 7 days before + expired notice). See reminderStages().
 const EXPIRED_STAGE = 3;
 const EXPIRED_NOTICE_WINDOW_DAYS = 7; // never e-mail about memberships that ended long ago (e.g. a restored database)
 
@@ -4705,7 +4914,8 @@ const runRenewalReminders = async () => {
       select: { id: true },
     }));
 
-    for (const { stage, days } of RENEWAL_STAGES) {
+    const org = await getOrgSettings();
+    for (const { stage, days } of reminderStages(org)) {
       const now = new Date();
       const due = await prisma.subscription.findMany({
         where: {
@@ -4732,7 +4942,7 @@ const runRenewalReminders = async () => {
 
     // Expired notice: memberships that ended in the last few days and were not renewed.
     const now = new Date();
-    const lapsed = await prisma.subscription.findMany({
+    const lapsed = !org.sendExpiredNotice ? [] : await prisma.subscription.findMany({
       where: {
         status: { in: ['active', 'expired'] },
         endDate: { lte: now, gt: new Date(now.getTime() - EXPIRED_NOTICE_WINDOW_DAYS * DAY) },

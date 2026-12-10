@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { FileDropTarget } from '@/components/ui/file-drop';
 import { Separator } from '@/components/ui/separator';
 import {
   Check, CheckCircle, FileText, GraduationCap, Building2, User as UserIcon,
@@ -484,14 +485,17 @@ const RegistrationWizard = () => {
   };
 
   // ── step 3: documents ──────────────────────────────────────────────────────────
-  const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>, slot: DocSlot) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  // One path for a chosen file and a dropped file: same type and size checks either way.
+  const acceptFile = (file: File, slot: DocSlot) => {
     if (!ALLOWED_MIME.includes(file.type)) { toast.error('Only PDF, PNG and JPEG files are allowed.'); return; }
     if (file.size > MAX_FILE_BYTES) { toast.error('That file is larger than 10 MB. Please choose a smaller one.'); return; }
     uploadedRef.current[slot.key] = false; // a replaced file must be uploaded again
     setFiles((p) => ({ ...p, [slot.key]: file }));
+  };
+  const handlePickFile = (e: React.ChangeEvent<HTMLInputElement>, slot: DocSlot) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) acceptFile(file, slot);
   };
   const handleRemoveFile = (slot: DocSlot) => {
     uploadedRef.current[slot.key] = false;
@@ -996,7 +1000,7 @@ const RegistrationWizard = () => {
                 const file = files[slot.key];
                 const stored = !!onFile[slot.key] && !file;
                 return (
-                  <div key={slot.key} className="flex min-h-[3.5rem] flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-md border border-misa-line px-3 py-2">
+                  <FileDropTarget key={slot.key} onFile={(f) => acceptFile(f, slot)} className="flex min-h-[3.5rem] flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-md border border-misa-line px-3 py-2">
                     <div className="flex min-w-[9rem] flex-1 items-center gap-2.5">
                       <FileText className="h-5 w-5 shrink-0 text-misa-muted" aria-hidden="true" />
                       <div className="min-w-0">
@@ -1030,7 +1034,7 @@ const RegistrationWizard = () => {
                         </label>
                       )}
                     </div>
-                  </div>
+                  </FileDropTarget>
                 );
               })}
             </CardContent>

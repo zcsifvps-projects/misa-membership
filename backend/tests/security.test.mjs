@@ -114,8 +114,12 @@ test('read-only payment views (summary, export) are for staff only', () => {
 });
 
 test('requireFinance/requireStaff are used ONLY on payment routes, so finance cannot reach members, documents, applications, audit, backups, settings, announcements or stats', () => {
+  // Besides payments, staff routes may only touch the staff member's OWN account (two-step sign-in, e-mail choices)
+  // or READ the organisation settings (renewal window, financial year). Nothing else is open to finance.
+  const OWN_ACCOUNT = new Set(['GET /api/auth/2fa/status', 'POST /api/auth/2fa/setup', 'POST /api/auth/2fa/enable', 'POST /api/auth/2fa/disable',
+    'GET /api/me/notification-settings', 'PUT /api/me/notification-settings', 'GET /api/config/org']);
   for (const r of routes.filter((x) => x.finance || x.staff)) {
-    assert.ok(r.path.startsWith('/api/payments'), `${r.method} ${r.path} must not be open to finance`);
+    assert.ok(r.path.startsWith('/api/payments') || OWN_ACCOUNT.has(`${r.method} ${r.path}`), `${r.method} ${r.path} must not be open to finance`);
   }
 });
 
@@ -557,4 +561,20 @@ test('application decisions are atomic, happen once, and take the admin from the
     assert.ok(/registrationapplication\.updateMany\(\{\s*where: \{ id: req\.params\.id, status:/.test(body), `${route} must claim the application by its current status`);
     assert.ok(!/req\.body\.(approvedBy|rejectedBy|reactivatedBy)/.test(body), `${route} must not trust an actor id from the browser`);
   }
+});
+
+test('organisation settings: only admins change them, every change is audited, admins cannot lock themselves out', () => {
+  const put = SOURCE.split("app.put('/api/config/org', requireAdmin")[1]?.split('\n});\n')[0] ?? '';
+  assert.ok(put.length > 0, 'PUT /api/config/org must use requireAdmin');
+  assert.match(put, /validateOrgSettings/);
+  assert.match(put, /config\.org\.updated/);
+  assert.match(put, /Turn on your own two-step sign-in/);
+});
+
+test('deactivated finance accounts and the two-step policy are enforced on every request, not just hidden', () => {
+  const auth = SOURCE.split('const authenticateToken =')[1]?.split('\n};\n')[0] ?? '';
+  assert.match(auth, /ACCOUNT_DEACTIVATED/);
+  assert.match(auth, /TWO_FACTOR_SETUP_REQUIRED/);
+  const deact = SOURCE.split("app.post('/api/finance-accounts/:id/deactivate', requireAdmin")[1]?.split('\n});\n')[0] ?? '';
+  assert.match(deact, /tokenValidAfter: new Date\(\)/);
 });

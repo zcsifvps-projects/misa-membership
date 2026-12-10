@@ -6,6 +6,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Label } from '@/components/ui/label';
+import { SignInActivityCard, EmailNotificationsCard } from '@/components/settings/MyAccountCards';
+import { useAuth } from '@/contexts/AuthContext';
+import { TwoFactorCard } from '@/components/dashboard/TwoFactorCard';
+import { FileDropZone, UPLOAD_HINT, checkUpload } from '@/components/ui/file-drop';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -47,6 +51,7 @@ interface MemberProfileProps {
 }
 
 export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfileProps) => {
+  const { user: authUser, refreshUser } = useAuth();
   const [user, setUser] = useState<UserType | null>(null);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -185,11 +190,14 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
     }
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setSelectedFile(file);
-    }
+  const [fileError, setFileError] = useState('');
+  // Chosen or dropped: same checks as everywhere else (type and size; the server checks the content again).
+  const handleFileSelect = (file: File | null) => {
+    setFileError('');
+    if (!file) { setSelectedFile(null); return; }
+    const problem = checkUpload(file);
+    if (problem) { setSelectedFile(null); setFileError(problem); return; }
+    setSelectedFile(file);
   };
 
   const handleUpload = async () => {
@@ -317,6 +325,85 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
   ] as Array<[string, unknown]>)
     .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
     .map(([label, v]) => [label, String(v)] as [string, string]);
+
+  // Staff accounts (administrator, finance) are not memberships: no plan, documents, KYC fields or registration
+  // details. They get their name, contact phone, role and sign-in security only.
+  const isStaff = user.role === 'admin' || user.role === 'finance';
+  if (isOwnProfile && isStaff) {
+    const roleLabel = user.role === 'admin' ? 'Administrator' : 'Finance';
+    return (
+      <div className="min-w-0 space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="truncate text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl">My account</h2>
+            <p className="mt-1 text-sm text-gray-600">Your {roleLabel.toLowerCase()} staff account: details, sign-in security and e-mails</p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            {isEditing ? (
+              <>
+                <Button variant="outline" onClick={() => setIsEditing(false)}>Cancel</Button>
+                <Button onClick={handleSave} disabled={isSaving}><Save className="mr-2 h-4 w-4" />{isSaving ? 'Saving...' : 'Save Changes'}</Button>
+              </>
+            ) : (
+              <Button onClick={() => setIsEditing(true)}><Edit className="mr-2 h-4 w-4" />Edit</Button>
+            )}
+          </div>
+        </div>
+
+        {authUser?.twoFactorSetupRequired && (
+          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <p className="font-semibold">Turn on two-step sign-in to continue</p>
+            <p className="mt-1">MISA requires two-step sign-in for {roleLabel.toLowerCase()} accounts. Set it up under "Two-step sign-in" below with an authenticator app (for example Google Authenticator or Microsoft Authenticator). The rest of the dashboard opens as soon as it is on.</p>
+          </div>
+        )}
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader><CardTitle>Account</CardTitle></CardHeader>
+            <CardContent className="grid gap-5 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="staff-first">First name</Label>
+                {isEditing ? <Input id="staff-first" value={formData.firstName} onChange={(e) => setFormData({ ...formData, firstName: e.target.value })} /> : <p className="font-medium text-gray-900">{user.firstName}</p>}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="staff-last">Last name</Label>
+                {isEditing ? <Input id="staff-last" value={formData.lastName} onChange={(e) => setFormData({ ...formData, lastName: e.target.value })} /> : <p className="font-medium text-gray-900">{user.lastName}</p>}
+              </div>
+              <div className="space-y-2 sm:col-span-2">
+                <Label>Email</Label>
+                <p className="break-all font-medium text-gray-900">{user.email}</p>
+                <p className="text-xs text-gray-500">Used to sign in. To change it, ask an administrator.</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="staff-phone">Phone</Label>
+                {isEditing ? <Input id="staff-phone" type="tel" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} /> : <p className="font-medium text-gray-900">{user.phone || 'Not provided'}</p>}
+              </div>
+              <div className="space-y-2">
+                <Label>Role</Label>
+                <p className="font-medium text-gray-900">{roleLabel}</p>
+              </div>
+              <div className="space-y-2 sm:col-span-2">
+                <Label>Last sign-in</Label>
+                <p className="font-medium text-gray-900">{user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'Never'}</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="space-y-6">
+            <Card>
+              <CardHeader><CardTitle>Password</CardTitle></CardHeader>
+              <CardContent className="space-y-2">
+                <Button variant="outline" onClick={sendPasswordLink}><Shield className="mr-2 h-4 w-4" />Change password</Button>
+                <p className="text-xs text-gray-500">We will e-mail you a link to choose a new password. Changing it signs you out everywhere.</p>
+              </CardContent>
+            </Card>
+            <TwoFactorCard onChange={() => { refreshUser().catch(() => {}); }} />
+          </div>
+          <SignInActivityCard />
+          <EmailNotificationsCard role={user.role === 'admin' ? 'admin' : 'finance'} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 min-w-0">
@@ -717,12 +804,10 @@ export const MemberProfile = ({ userId, isOwnProfile = false }: MemberProfilePro
                           </Select>
                         </div>
                         <div className="space-y-2">
-                          <Label>File *</Label>
-                          <Input
-                            type="file"
-                            accept=".pdf,.jpg,.jpeg,.png"
-                            onChange={handleFileSelect}
-                          />
+                          <Label id="profile-doc-file-label">File *</Label>
+                          <FileDropZone file={selectedFile} onFile={handleFileSelect} labelledBy="profile-doc-file-label" error={fileError} />
+                          <p className="text-xs text-gray-500">{UPLOAD_HINT}</p>
+                          {fileError && <p role="alert" className="text-sm text-red-600">{fileError}</p>}
                           {selectedFile && (
                             <p className="text-sm text-gray-600">
                               Selected: {selectedFile.name} ({(selectedFile.size / 1024 / 1024).toFixed(2)} MB)

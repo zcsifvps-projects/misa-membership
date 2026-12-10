@@ -43,6 +43,47 @@ const StatusPill = ({ status }: { status: string }) => {
 
 const fmtDate = (v?: string | null) => (v ? new Date(v).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const nameOf = (p: StaffPayment) => [p.user?.firstName, p.user?.lastName].filter(Boolean).join(' ') || '—';
+// The last 24 months as filter options ("December 2026"…), newest first.
+const MONTH_OPTIONS = (() => {
+  const out: { value: string; label: string }[] = [];
+  const d = new Date(); d.setDate(1);
+  for (let i = 0; i < 24; i++) {
+    const y = d.getFullYear(); const m = d.getMonth();
+    out.push({ value: `${y}-${String(m + 1).padStart(2, '0')}`, label: d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) });
+    d.setMonth(m - 1);
+  }
+  return out;
+})();
+// Financial year containing `date` (or the one before, with offset -1), from Organisation settings' start month.
+const financialYear = (startMonth: number, offset = 0, date = new Date()) => {
+  const m0 = startMonth - 1;
+  let y = date.getFullYear();
+  if (date.getMonth() < m0) y -= 1;
+  y += offset;
+  const start = new Date(y, m0, 1);
+  const end = new Date(y + 1, m0, 0); // last day before the next start
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const label = m0 === 0 ? `${y}` : `${y}/${String(y + 1).slice(2)}`;
+  return { from: iso(start), to: iso(end), label };
+};
+const periodRange = (period: string, from: string, to: string, fyStart = 1): { from?: string; to?: string; description?: string; fileLabel?: string } => {
+  if (period === 'fy-this' || period === 'fy-last') {
+    const fy = financialYear(fyStart, period === 'fy-last' ? -1 : 0);
+    return { from: fy.from, to: fy.to, description: `in financial year ${fy.label}`, fileLabel: `FY${fy.label.replace('/', '-')}` };
+  }
+  if (/^\d{4}-\d{2}$/.test(period)) {
+    const [y, m] = period.split('-').map(Number);
+    const last = new Date(y, m, 0).getDate();
+    const label = new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    return { from: `${period}-01`, to: `${period}-${String(last).padStart(2, '0')}`, description: `in ${label}`, fileLabel: period };
+  }
+  if (period === 'custom' && (from || to)) {
+    const f = (v: string) => new Date(v).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    return { from: from || undefined, to: to || undefined, description: from && to ? `from ${f(from)} to ${f(to)}` : from ? `from ${f(from)}` : `up to ${f(to)}`, fileLabel: `${from || 'start'}_to_${to || 'today'}` };
+  }
+  return {};
+};
+
 const kindLabel = (k?: string | null) => (k === 'registration' ? 'Registration' : k === 'renewal' ? 'Renewal' : '—');
 
 export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTabProps) => {
@@ -55,6 +96,11 @@ export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTab
   const [source, setSource] = useState('all');
   const [status, setStatus] = useState('all');
   const [kind, setKind] = useState('all');
+  // Period: payments belong to the month the money was RECEIVED (the date finance or the member entered), so a
+  // month filter + Export CSV gives that month's takings.
+  const [period, setPeriod] = useState('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [recordOpen, setRecordOpen] = useState(false);
   const [proofTarget, setProofTarget] = useState<StaffPayment | null>(null);
   const [rejectTarget, setRejectTarget] = useState<StaffPayment | null>(null);
@@ -65,12 +111,18 @@ export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTab
 
   useEffect(() => { const t = setTimeout(() => setDebounced(search.trim()), 300); return () => clearTimeout(t); }, [search]);
 
+  // Financial year start month comes from Organisation settings (admin), default January.
+  const [fyStart, setFyStart] = useState(1);
+  useEffect(() => { memberService.getOrgSettings().then((o) => setFyStart(o.financialYearStartMonth)).catch(() => {}); }, []);
+  const range = useMemo(() => periodRange(period, customFrom, customTo, fyStart), [period, customFrom, customTo, fyStart]);
   const filters = useMemo(() => ({
     q: debounced || undefined,
     source: source === 'all' ? undefined : source,
     status: status === 'all' ? undefined : status,
     kind: kind === 'all' ? undefined : kind,
-  }), [debounced, source, status, kind]);
+    from: range.from,
+    to: range.to,
+  }), [debounced, source, status, kind, range.from, range.to]);
 
   // "All payments" is paged on the server: search and filters go with every page request, and changing them
   // goes back to page 1. The export below still covers every matching payment.
@@ -147,7 +199,7 @@ export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTab
       const blob = await memberService.downloadPaymentsCsv(filters);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `misa-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.href = url; a.download = `misa-payments-${range.fileLabel || new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     } catch (e) {
       toast({ title: 'Export failed', description: e instanceof Error ? e.message : 'Try again.', variant: 'destructive' });
@@ -242,24 +294,48 @@ export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTab
       <Card className="min-w-0 border-misa-line bg-white">
         <CardHeader className="gap-3 pb-3">
           <CardTitle className="text-base font-semibold text-misa-ink">All payments</CardTitle>
-          <div className="flex flex-wrap gap-2">
-            <Input aria-label="Search payments" className="w-full sm:w-64" placeholder="Search member, reference, receipt…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          {/* Phones: search on its own line, then the filters two per row at full width. Desktop: one wrapping row. */}
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+            <Input aria-label="Search payments" className="col-span-2 w-full sm:w-64" placeholder="Search member, reference, receipt…" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <Select value={period} onValueChange={setPeriod}>
+              <SelectTrigger aria-label="Period (date received)" className="w-full sm:w-[11rem]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All dates</SelectItem>
+                <SelectItem value="fy-this">This financial year ({financialYear(fyStart).label})</SelectItem>
+                <SelectItem value="fy-last">Last financial year ({financialYear(fyStart, -1).label})</SelectItem>
+                {MONTH_OPTIONS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+                <SelectItem value="custom">Custom range…</SelectItem>
+              </SelectContent>
+            </Select>
             <Select value={source} onValueChange={setSource}>
-              <SelectTrigger aria-label="Source" className="w-[9.5rem]"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Source" className="w-full sm:w-[9.5rem]"><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All sources</SelectItem><SelectItem value="manual">Manual</SelectItem><SelectItem value="online">Online (PrimePay)</SelectItem></SelectContent>
             </Select>
             <Select value={kind} onValueChange={setKind}>
-              <SelectTrigger aria-label="Type" className="w-[9.5rem]"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Type" className="w-full sm:w-[9.5rem]"><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="all">All types</SelectItem><SelectItem value="registration">Registration</SelectItem><SelectItem value="renewal">Renewal</SelectItem></SelectContent>
             </Select>
             <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger aria-label="Status" className="w-[11rem]"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="Status" className="w-full sm:w-[11rem]"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All statuses</SelectItem>
                 {['completed', 'reported', 'rejected', 'cancelled', 'pending', 'failed'].map((s) => <SelectItem key={s} value={s}>{STATUS_LABELS[s].label}</SelectItem>)}
               </SelectContent>
             </Select>
+            {period === 'custom' && (
+              <div className="col-span-2 grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                <label className="space-y-1 text-xs text-misa-muted sm:flex sm:items-center sm:gap-2 sm:space-y-0">
+                  <span>Received from</span>
+                  <Input type="date" value={customFrom} max={customTo || undefined} onChange={(e) => setCustomFrom(e.target.value)} className="w-full sm:w-[10rem]" />
+                </label>
+                <label className="space-y-1 text-xs text-misa-muted sm:flex sm:items-center sm:gap-2 sm:space-y-0">
+                  <span>to</span>
+                  <Input type="date" value={customTo} min={customFrom || undefined} onChange={(e) => setCustomTo(e.target.value)} className="w-full sm:w-[10rem]" />
+                </label>
+              </div>
+            )}
           </div>
+          {range.from && <p className="text-xs text-misa-muted">Showing payments received {range.description}. Export CSV uses the same filters.</p>}
         </CardHeader>
         <CardContent>
           {loading ? (
@@ -268,11 +344,42 @@ export const PaymentsTab = ({ role, onChanged, initialSearch = '' }: PaymentsTab
             <p className="py-4 text-center text-sm text-misa-muted">{loadError ? 'Payments could not be loaded.' : 'No payments match.'}</p>
           ) : (
             <>
-            <div className={cn('overflow-x-auto transition-opacity duration-150', list.loading && 'opacity-60')} aria-busy={list.loading || undefined}>
+            {/* Phones and small tablets: one card per payment, nothing cut off. */}
+            <ul className={cn('divide-y divide-misa-line md:hidden transition-opacity duration-150', list.loading && 'opacity-60')} aria-busy={list.loading || undefined}>
+              {rows.map((p) => {
+                const cancelled = p.status === 'cancelled';
+                return (
+                  <li key={p.id} className="space-y-1.5 py-3 first:pt-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className={cn('break-words font-semibold text-misa-ink', cancelled && 'line-through text-misa-muted')}>{nameOf(p)}</p>
+                        <p className="text-xs text-misa-muted">{p.user?.memberNumber || p.user?.email || ''}</p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className={cn('font-semibold tabular-nums text-misa-ink', cancelled && 'line-through text-misa-muted')}>{zmw(p.amount)}</p>
+                        <StatusPill status={p.status} />
+                      </div>
+                    </div>
+                    <p className="text-sm text-misa-muted">{fmtDate(p.receivedAt || p.createdAt)} · {kindLabel(p.kind)} · {p.paymentMethod}{p.source === 'online' ? ' · Online' : ''}</p>
+                    <p className="text-xs text-misa-muted [overflow-wrap:anywhere]">Ref <span className="font-mono text-misa-ink">{p.reference || p.transactionId || '—'}</span>{p.receiptNumber ? <> · Receipt <span className="font-mono text-misa-ink">{p.receiptNumber}</span></> : null}</p>
+                    {p.overpaidBy ? <p className="text-xs text-misa-pending-text">Overpaid by {zmw(p.overpaidBy)}</p> : null}
+                    {cancelled && <p className="text-xs text-misa-muted">Cancelled by {p.cancelledByName || 'an administrator'} on {fmtDate(p.cancelledAt)}: {p.cancelReason}</p>}
+                    {p.status === 'rejected' && p.rejectedReason && <p className="text-xs text-misa-muted">{p.rejectedReason}</p>}
+                    {(p.proofDocumentId || (!isFinance && !cancelled)) && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {p.proofDocumentId && <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setProofTarget(p)}>View proof</Button>}
+                        {!isFinance && !cancelled && <Button size="sm" variant="outline" className="h-8 text-xs text-misa-danger" onClick={() => { setReason(''); setCancelTarget(p); }}>Cancel payment</Button>}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className={cn('hidden overflow-x-auto transition-opacity duration-150 md:block', list.loading && 'opacity-60')} aria-busy={list.loading || undefined}>
               <table className="w-full min-w-[56rem] text-sm">
                 <thead>
                   <tr className="border-b border-misa-line text-left text-misa-muted">
-                    {['Date', 'Member', 'Type', 'Amount', 'Method', 'Source', 'Reference', 'Recorded by', 'Receipt no.', 'Status'].map((h) => <th key={h} className="py-2 pr-4 font-medium">{h}</th>)}
+                    {['Date received', 'Member', 'Type', 'Amount', 'Method', 'Source', 'Reference', 'Recorded by', 'Receipt no.', 'Status'].map((h) => <th key={h} className="py-2 pr-4 font-medium">{h}</th>)}
                   </tr>
                 </thead>
                 <tbody>

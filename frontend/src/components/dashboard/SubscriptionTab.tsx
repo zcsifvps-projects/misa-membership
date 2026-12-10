@@ -14,6 +14,7 @@ import {
 import { memberService } from '@/services/memberService';
 import { User, MembershipTier, Subscription, Payment, MemberStats, PaymentsModeInfo } from '@/types';
 import { ManualPaymentSection } from './ManualPaymentSection';
+import { PaymentLogos } from '@/components/payments/PaymentLogos';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -487,7 +488,7 @@ export const SubscriptionTab = ({
               {userPayments.length > 0 ? [...userPayments].sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()).map((payment) => (
                 <div key={payment.id} className="flex flex-wrap justify-between items-start gap-1 text-sm border-b pb-2">
                   <div className="min-w-0">
-                    <p className="font-medium text-xs truncate max-w-[180px]">{payment.description}</p>
+                    <p className="font-medium text-xs truncate max-w-[180px]">{payment.kind === 'renewal' ? 'Renewal' : payment.kind === 'registration' ? 'Registration' : payment.description}</p>
                     <div className="flex flex-wrap items-center gap-2 mt-0.5">
                       <p className="text-[10px] text-gray-500">{new Date(payment.createdAt).toLocaleDateString()}</p>
                       {payment.status === 'pending' && payment.paymentMethod === 'MobileMoney' && (
@@ -514,32 +515,7 @@ export const SubscriptionTab = ({
         {onlineAllowed && <Card>
           <CardHeader><CardTitle className="text-base sm:text-lg">Official Payment Channels</CardTitle></CardHeader>
           <CardContent className="space-y-4">
-            <p className="text-sm font-semibold text-gray-700">Mobile Money</p>
-            <div className="grid grid-cols-3 gap-3">
-              {[
-                { name: 'Airtel', logo: '/airtel.png', color: 'bg-red-600' },
-                { name: 'Zamtel', logo: '/zamtel.png', color: 'bg-green-600' },
-                { name: 'MTN', logo: '/mtn.png', color: 'bg-yellow-500' },
-              ].map((p) => (
-                <div key={p.name} className="flex flex-col items-center justify-center gap-2 rounded-lg border border-gray-200 p-3 text-center">
-                  <img
-                    src={p.logo}
-                    alt={`${p.name} logo`}
-                    className="h-10 w-10 object-contain"
-                    onError={(e) => {
-                      const img = e.currentTarget;
-                      img.style.display = 'none';
-                      const fb = img.nextElementSibling as HTMLElement | null;
-                      if (fb) fb.style.display = 'flex';
-                    }}
-                  />
-                  <div className={`h-10 w-10 rounded-full ${p.color} items-center justify-center text-white font-bold`} style={{ display: 'none' }}>
-                    {p.name.charAt(0)}
-                  </div>
-                  <span className="text-xs font-medium text-gray-800">{p.name}</span>
-                </div>
-              ))}
-            </div>
+            <PaymentLogos />
             <Alert className="bg-blue-50 border-blue-200">
               <AlertDescription className="text-blue-800 text-xs">Use your Member ID or Full Name as payment reference.</AlertDescription>
             </Alert>
@@ -547,18 +523,19 @@ export const SubscriptionTab = ({
         </Card>}
       </div>
 
-      {/* Available Plans */}
-      {isApproved && (
+      {/* Online payment for the member's OWN plan. Members do not choose a tier (MISA assigns it), so other plans are
+          not offered; the full benefits are in "Current Plan" above. Shown only when online payments are switched on. */}
+      {isApproved && onlineAllowed && (
         <Card ref={availablePlansRef} className={isActivationMode ? 'border-2 border-blue-500 shadow-lg' : ''}>
           <CardHeader>
-            <CardTitle className="text-base sm:text-lg">Available Plans</CardTitle>
+            <CardTitle className="text-base sm:text-lg">Pay online</CardTitle>
           </CardHeader>
           <CardContent>
             {loadingTiers ? (
               <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-blue-600" /></div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                {memberTiers.map((tier) => {
+                {memberTiers.filter((t) => t.tier === (currentSubscription?.tier || user.membershipTier)).map((tier) => {
                   const isCurrentTier = tier.tier === (currentSubscription?.tier || user.membershipTier);
                   const subscriptionExpired = currentSubscription
                     ? new Date(currentSubscription.endDate) < new Date() || currentSubscription.status !== 'active'
@@ -575,16 +552,6 @@ export const SubscriptionTab = ({
                           <p className="text-xs text-gray-500">per {tier.billingPeriod}</p>
                           {isCurrentTier && subscriptionExpired && <p className="text-xs text-red-600 font-medium">Renewal required</p>}
                         </div>
-                        <Separator />
-                        <ul className="space-y-1">
-                          {tier.features.slice(0, 4).map((f, i) => (
-                            <li key={i} className="flex items-start gap-1.5 text-xs text-gray-600">
-                              <CheckCircle className="w-3 h-3 text-green-500 mt-0.5 shrink-0" />
-                              <span>{f}</span>
-                            </li>
-                          ))}
-                          {tier.features.length > 4 && <li className="text-xs text-gray-400">+{tier.features.length - 4} more</li>}
-                        </ul>
                         {showPaymentButtons && onlineAllowed && (
                           <div className="space-y-2">
                             <Input

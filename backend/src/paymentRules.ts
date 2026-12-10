@@ -77,6 +77,26 @@ export const addOneYear = (date: Date): Date => {
  * Renewal: the new end date is max(current end date, payment date) + 1 year.
  * Paying early therefore keeps the unused days; paying late starts from the payment date.
  */
+/** Members may renew from this many days before their end date (MISA, 10 Dec 2026). No grace period after it. */
+export const RENEWAL_WINDOW_DAYS = 30;
+
+/**
+ * Where a member stands for renewal. `endDate` = end of their latest membership (null = never had one, so this is a
+ * registration, not a renewal). Renewal is open from RENEWAL_WINDOW_DAYS before the end date, and stays open after it.
+ */
+export const renewalWindow = (endDate: Date | null | undefined, now: Date = new Date(), days: number = RENEWAL_WINDOW_DAYS) => {
+  if (!endDate) return { endDate: null, opensAt: null, open: true, expired: false, daysLeft: null as number | null };
+  const opensAt = new Date(endDate.getTime() - days * 24 * 60 * 60 * 1000);
+  const msLeft = endDate.getTime() - now.getTime();
+  return {
+    endDate,
+    opensAt,
+    open: now.getTime() >= opensAt.getTime(),
+    expired: msLeft < 0,
+    daysLeft: msLeft < 0 ? 0 : Math.ceil(msLeft / (24 * 60 * 60 * 1000)),
+  };
+};
+
 export const renewalEndDate = (currentEnd: Date | null | undefined, paymentDate: Date): Date => {
   const base = currentEnd && currentEnd.getTime() > paymentDate.getTime() ? currentEnd : paymentDate;
   return addOneYear(base);

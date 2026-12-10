@@ -108,7 +108,7 @@ export const paymentReportedEmail = (name: string, amount: number, reference: st
   ),
 });
 
-export const paymentConfirmedEmail = (name: string, amount: number, receiptNumber: string, opts: { renewal: boolean; held: boolean; memberNumber?: string | null }) => ({
+export const paymentConfirmedEmail = (name: string, amount: number, receiptNumber: string, opts: { renewal: boolean; held: boolean; memberNumber?: string | null; footer?: string }) => ({
   subject: opts.held ? `Payment confirmed (${receiptNumber}) — MISA Zambia` : opts.renewal ? `Renewal confirmed (${receiptNumber}) — MISA Zambia` : `Payment confirmed (${receiptNumber}) — your MISA Zambia membership is active`,
   html: shell(
     'Payment confirmed',
@@ -122,7 +122,8 @@ export const paymentConfirmedEmail = (name: string, amount: number, receiptNumbe
        ? '<p>Your membership will start as soon as your application has been approved. We will email you when that happens.</p>'
        : opts.renewal
          ? '<p>Your membership has been <strong>renewed</strong>. Your updated certificate is available on your dashboard.</p>'
-         : '<p>Your membership is now <strong>active</strong>. You can download your official membership certificate from your dashboard.</p>'}`,
+         : '<p>Your membership is now <strong>active</strong>. You can download your official membership certificate from your dashboard.</p>'}
+     ${opts.footer ? `<p style="margin-top:20px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:13px;color:#4b5563;white-space:pre-line;">${esc(opts.footer)}</p>` : ''}`,
     { label: 'View my certificate', url: `${appUrl()}/dashboard` }
   ),
 });
@@ -212,6 +213,19 @@ export const renewalReminderEmail = (name: string, daysLeft: number, endDate: Da
     `<p>Your MISA Zambia membership expires on <strong>${endDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</strong> (${daysLeft} day${daysLeft === 1 ? '' : 's'} from now).</p>
      <p>Pay your renewal fee and report it from your dashboard (with your proof of payment) to stay a member without a break. If you pay before your membership ends, the new year is added to the end of your current one. Your certificate and member number stay the same.</p>`,
     { label: 'Renew my membership', url: renewUrl }
+  ),
+});
+
+// To an administrator who kept "new applications" on in My account > E-mail notifications.
+export const adminApplicationSubmittedEmail = (adminFirstName: string, applicantName: string, resubmitted: boolean, waiting: number) => ({
+  subject: resubmitted ? `Application resubmitted: ${applicantName}` : `New membership application: ${applicantName}`,
+  html: shell(
+    resubmitted ? 'An application was resubmitted' : 'New membership application',
+    `<p>Dear ${esc(adminFirstName)},</p>
+     <p><strong>${esc(applicantName)}</strong> has ${resubmitted ? 'sent the information you asked for and resubmitted' : 'submitted'} a membership application.</p>
+     <p>${waiting} application${waiting === 1 ? ' is' : 's are'} now waiting for review.</p>
+     <p style="font-size:12px;color:#6b7280;">You can turn these e-mails off in My account &gt; E-mail notifications.</p>`,
+    { label: 'Open the review queue', url: `${appUrl()}/dashboard?tab=approvals` }
   ),
 });
 

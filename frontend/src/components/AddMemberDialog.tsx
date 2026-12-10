@@ -18,6 +18,8 @@ interface AddMemberDialogProps {
 export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [membershipStart, setMembershipStart] = useState<'awaiting_payment' | 'complimentary'>('awaiting_payment');
+  const [complimentaryReason, setComplimentaryReason] = useState('');
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -61,19 +63,26 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
       return;
     }
 
+    if (membershipStart === 'complimentary' && complimentaryReason.trim().length < 5) {
+      toast({ title: 'Reason needed', description: 'Say why this membership is free of charge.', variant: 'destructive' });
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      // Create new member
+      // Create new member (the server decides status and role; membershipStatus here is ignored)
       const newMember = await memberService.createMember({
         ...formData,
         registrationStatus: 'approved',
         registrationDate: new Date().toISOString(),
         approvalDate: new Date().toISOString(),
-      });
+        membershipStart,
+        complimentaryReason: membershipStart === 'complimentary' ? complimentaryReason.trim() : undefined,
+      } as Parameters<typeof memberService.createMember>[0]);
 
       toast({
         title: 'Member Added',
-        description: `${newMember.firstName} ${newMember.lastName} has been added. ` +
+        description: `${newMember.firstName} ${newMember.lastName} has been added${membershipStart === 'complimentary' ? ' with a complimentary membership' : '. Their membership starts when finance records the payment'}. ` +
           ((newMember as { inviteSent?: boolean }).inviteSent
             ? 'An email was sent so they can set their password.'
             : 'No invite email went out, so ask them to use "Forgot password" on the login page.'),
@@ -99,12 +108,14 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
         bio: '',
       });
 
+      setMembershipStart('awaiting_payment');
+      setComplimentaryReason('');
       setIsOpen(false);
       onMemberAdded();
     } catch (error) {
       toast({
-        title: 'Error',
-        description: 'Failed to add member',
+        title: 'Could not add member',
+        description: error instanceof Error && error.message ? error.message : 'Failed to add member',
         variant: 'destructive',
       });
     } finally {
@@ -247,24 +258,28 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
               </Select>
             </div>
             
-            <div className="space-y-2">
-              <Label htmlFor="membershipStatus">Status</Label>
-              <Select
-                value={formData.membershipStatus}
-                onValueChange={(value) => handleInputChange('membershipStatus', value)}
-              >
-                <SelectTrigger id="membershipStatus">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="active">Active</SelectItem>
-                  <SelectItem value="pending">Pending</SelectItem>
-                  <SelectItem value="suspended">Suspended</SelectItem>
-                  <SelectItem value="inactive">Inactive</SelectItem>
-                  <SelectItem value="expired">Expired</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            {/* How the membership starts. Administrators never record payments (finance does), so a paying member is
+                created "awaiting payment" and finance records the money with the date it was received. */}
+            <fieldset className="space-y-2 md:col-span-2">
+              <legend className="text-sm font-medium leading-none">How does this membership start?</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {([
+                  { v: 'awaiting_payment', t: 'Awaiting payment', d: 'Finance records the payment (with the date the money was received). That starts the membership and issues the member number and receipt.' },
+                  { v: 'complimentary', t: 'Complimentary (no fee)', d: 'Active straight away for one year, free of charge. A reason is required and kept in the audit log. Not counted as revenue.' },
+                ] as const).map((o) => (
+                  <label key={o.v} className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm ${membershipStart === o.v ? 'border-blue-600 bg-blue-50' : 'border-gray-200'}`}>
+                    <input type="radio" name="membershipStart" value={o.v} checked={membershipStart === o.v} onChange={() => setMembershipStart(o.v)} className="mt-1" />
+                    <span><span className="block font-medium text-gray-900">{o.t}</span><span className="text-gray-600">{o.d}</span></span>
+                  </label>
+                ))}
+              </div>
+              {membershipStart === 'complimentary' && (
+                <div className="space-y-1 pt-1">
+                  <Label htmlFor="complimentaryReason">Reason it is free of charge *</Label>
+                  <Textarea id="complimentaryReason" rows={2} maxLength={500} value={complimentaryReason} onChange={(e) => setComplimentaryReason(e.target.value)} placeholder="e.g. Honorary membership approved by the Board on 2 December 2026" />
+                </div>
+              )}
+            </fieldset>
             
             <div className="space-y-2">
               <Label htmlFor="role">Role</Label>

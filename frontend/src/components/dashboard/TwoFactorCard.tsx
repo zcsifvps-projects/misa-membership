@@ -19,8 +19,9 @@ async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T>
   return data as T;
 }
 
-/** Admin two-factor sign-in: turn on with an authenticator app, keep recovery codes, turn off. */
-export const TwoFactorCard = () => {
+/** Staff (admin and finance) two-factor sign-in: turn on with an authenticator app, keep recovery codes, turn off. */
+/** `onChange` runs after it is turned on or off (e.g. to refresh the signed-in user when MISA requires it). */
+export const TwoFactorCard = ({ onChange }: { onChange?: () => void } = {}) => {
   const [status, setStatus] = useState<{ enabled: boolean; recoveryCodesLeft: number } | null>(null);
   const [setup, setSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
   const [code, setCode] = useState('');
@@ -43,12 +44,14 @@ export const TwoFactorCard = () => {
   const enable = () => run(async () => {
     const r = await call<{ recoveryCodes: string[] }>('/auth/2fa/enable', 'POST', { code });
     setCodes(r.recoveryCodes); setSetup(null); setCode(''); await load();
-    toast.success('Two-factor sign-in is on');
+    toast.success('Two-step sign-in is on');
+    onChange?.();
   });
   const disable = () => run(async () => {
     await call('/auth/2fa/disable', 'POST', { password, code });
     setDisabling(false); setPassword(''); setCode(''); await load();
-    toast.success('Two-factor sign-in is off');
+    toast.success('Two-step sign-in is off');
+    onChange?.();
   });
 
   if (!status) return null;
@@ -58,12 +61,12 @@ export const TwoFactorCard = () => {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           {status.enabled ? <ShieldCheck className="h-5 w-5 text-green-600" /> : <ShieldOff className="h-5 w-5 text-amber-600" />}
-          Two-factor sign-in
+          Two-step sign-in
         </CardTitle>
         <CardDescription>
           {status.enabled
             ? `On. You enter a code from your authenticator app each time you sign in. ${status.recoveryCodesLeft} recovery code${status.recoveryCodesLeft === 1 ? '' : 's'} left.`
-            : 'Off. Turn it on so a stolen password alone cannot open an admin account.'}
+            : 'Off. Turn it on so a stolen password alone cannot open your account.'}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -77,7 +80,7 @@ export const TwoFactorCard = () => {
           </div>
         )}
 
-        {!status.enabled && !setup && <Button onClick={start} disabled={busy}>Set up two-factor sign-in</Button>}
+        {!status.enabled && !setup && <Button onClick={start} disabled={busy}>Set up two-step sign-in</Button>}
 
         {setup && (
           <div className="space-y-3">

@@ -25,6 +25,9 @@ import {
   PaymentDue,
   PageResult,
   DashboardActivity,
+  OrgSettings,
+  NotifySettings,
+  SignInEvent,
 } from '@/types';
 
 export interface MemberListParams {
@@ -47,7 +50,6 @@ function getToken(): string | null {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function fetchJson<T = any>(url: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const authHeader: Record<string, string> = token ? { 'Authorization': `Bearer ${token}` } : {};
@@ -171,7 +173,6 @@ class MemberService {
     return fetchJson(`${API_BASE}/admin/draft-reminders`, { method: 'POST', body: JSON.stringify({ limit }) });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async getMyApplication(): Promise<any | null> {
     try {
       return await fetchJson(`${API_BASE}/applications/mine`, { method: 'GET' });
@@ -441,6 +442,37 @@ class MemberService {
   }
   async createFinanceAccount(body: { email: string; firstName: string; lastName: string }): Promise<{ inviteSent: boolean }> {
     return await fetchJson(`${API_BASE}/finance-accounts`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async deactivateFinanceAccount(id: string, reason: string): Promise<void> {
+    await fetchJson(`${API_BASE}/finance-accounts/${encodeURIComponent(id)}/deactivate`, { method: 'POST', body: JSON.stringify({ reason }) });
+  }
+  async reactivateFinanceAccount(id: string): Promise<void> {
+    await fetchJson(`${API_BASE}/finance-accounts/${encodeURIComponent(id)}/reactivate`, { method: 'POST' });
+  }
+  async resendFinanceInvite(id: string): Promise<void> {
+    await fetchJson(`${API_BASE}/finance-accounts/${encodeURIComponent(id)}/resend-invite`, { method: 'POST' });
+  }
+
+  // ── Settings ──
+  async getOrgSettings(): Promise<OrgSettings> {
+    return fetchJson(`${API_BASE}/config/org`);
+  }
+  async updateOrgSettings(changes: Partial<OrgSettings>): Promise<OrgSettings> {
+    return fetchJson(`${API_BASE}/config/org`, { method: 'PUT', body: JSON.stringify(changes) });
+  }
+  async getMySignIns(): Promise<SignInEvent[]> {
+    return fetchJson(`${API_BASE}/me/security/sign-ins`);
+  }
+  /** Ends every other session and stores the fresh token for this browser. */
+  async signOutOtherDevices(): Promise<void> {
+    const r = await fetchJson(`${API_BASE}/me/security/sign-out-others`, { method: 'POST' }) as { token?: string };
+    if (r?.token) { try { localStorage.setItem('authToken', r.token); } catch { /* storage blocked */ } }
+  }
+  async getNotifySettings(): Promise<NotifySettings> {
+    return fetchJson(`${API_BASE}/me/notification-settings`);
+  }
+  async updateNotifySettings(changes: Partial<NotifySettings>): Promise<NotifySettings> {
+    return fetchJson(`${API_BASE}/me/notification-settings`, { method: 'PUT', body: JSON.stringify(changes) });
   }
 
   async initiateMobileMoneyCollection(

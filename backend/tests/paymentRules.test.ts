@@ -142,3 +142,16 @@ test('member number: next after the HIGHEST issued, so a deleted account never c
   assert.equal(nextMemberNumber(2026, ['MZ-2025-0099', null, 'junk']), 'MZ-2026-0001');
   assert.equal(nextMemberNumber(2026, ['MZ-2026-9999']), 'MZ-2026-10000');
 });
+
+test('renewal window: opens 30 days before the end date, stays open after it, no window for a first registration', async () => {
+  const { renewalWindow } = await import('../src/paymentRules');
+  const end = new Date('2027-12-10T00:00:00Z');
+  const far = renewalWindow(end, new Date('2027-06-01T00:00:00Z'));
+  assert.equal(far.open, false);
+  assert.equal(far.opensAt!.toISOString(), '2027-11-10T00:00:00.000Z');
+  assert.equal(renewalWindow(end, new Date('2027-11-10T00:00:00Z')).open, true); // first day of the window
+  assert.equal(renewalWindow(end, new Date('2027-11-09T23:59:59Z')).open, false);
+  const after = renewalWindow(end, new Date('2027-12-11T00:00:00Z'));
+  assert.equal(after.open, true); assert.equal(after.expired, true); assert.equal(after.daysLeft, 0);
+  assert.equal(renewalWindow(null).open, true);
+});

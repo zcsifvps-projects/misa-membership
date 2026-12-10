@@ -6,7 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Loader2, Save, PenLine } from 'lucide-react';
 import { toast } from 'sonner';
-import { TwoFactorCard } from '@/components/dashboard/TwoFactorCard';
+import { MembershipRenewalsCard, FinancialSettingsCard, SecurityPolicyCard } from '@/components/settings/OrgSettingsCards';
 
 interface CertConfig {
   signatory1Name: string;
@@ -17,14 +17,18 @@ interface CertConfig {
   signatory2Script: string;
 }
 
+// Empty until loaded: the names come only from the server (Settings), never from code.
 const DEFAULTS: CertConfig = {
-  signatory1Name: 'Austin Kayanda',
-  signatory1Title: 'National Director',
-  signatory1Script: 'Kayanda',
-  signatory2Name: 'Dyson Goma',
-  signatory2Title: 'Chairperson-Membership Committee',
-  signatory2Script: 'Dyson Goma',
+  signatory1Name: '', signatory1Title: '', signatory1Script: '',
+  signatory2Name: '', signatory2Title: '', signatory2Script: '',
 };
+
+const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
+  <section className="space-y-4">
+    <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">{title}</h3>
+    {children}
+  </section>
+);
 
 import { PaymentMethodCard } from './PaymentMethodCard';
 
@@ -97,11 +101,19 @@ export const SettingsTab = () => {
   };
 
   return (
-    <div className="space-y-6 min-w-0 max-w-3xl">
+    <div className="space-y-8 min-w-0 max-w-3xl">
       <div>
-        <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Settings</h2>
-        <p className="text-gray-600 mt-1">Certificate signatories, how members pay, and your account security.</p>
+        <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Organisation settings</h2>
+        <p className="text-gray-600 mt-1">Rules and details for the whole platform. Every change is recorded in the audit log. Your own password, two-step sign-in and e-mails are in My account; tiers and fees are in Membership tiers.</p>
       </div>
+      <Section title="Membership">
+        <MembershipRenewalsCard />
+      </Section>
+      <Section title="Payments">
+        <PaymentMethodCard />
+        <FinancialSettingsCard />
+      </Section>
+      <Section title="Certificate">
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
@@ -122,8 +134,10 @@ export const SettingsTab = () => {
           </div>
         </CardContent>
       </Card>
-      <PaymentMethodCard />
-      <TwoFactorCard />
+      </Section>
+      <Section title="Security">
+        <SecurityPolicyCard />
+      </Section>
     </div>
   );
 };

@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { Badge } from '@/components/ui/badge';
+import { FileDropTarget, checkUpload } from '@/components/ui/file-drop';
 import { Upload, FileText, Trash2, CheckCircle, Loader2, ClipboardList } from 'lucide-react';
 import { ZAMBIA_PROVINCES, districtsFor } from '@/constants/zambia';
 import { toast } from 'sonner';
@@ -116,7 +117,13 @@ export const KycApplicationForm = ({ user, onSubmitted }: KycApplicationFormProp
 
   const handleFileAdd = (e: React.ChangeEvent<HTMLInputElement>, label: string) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (file) acceptDoc(file, label);
+  };
+  // Chosen or dropped: the same type and size checks (they were missing here before).
+  const acceptDoc = (file: File, label: string) => {
+    const problem = checkUpload(file);
+    if (problem) { toast.error(problem); return; }
     const docType = docTypeMapping[label] || 'other';
     setUploadedDocs(prev => {
       // Dedupe by the unique slot label, NOT the shared doc type
@@ -124,7 +131,6 @@ export const KycApplicationForm = ({ user, onSubmitted }: KycApplicationFormProp
       const filtered = prev.filter(d => d.preview !== label);
       return [...filtered, { file, type: docType, preview: label }];
     });
-    e.target.value = '';
   };
 
   const handleRemoveDoc = (label: string) => {
@@ -573,7 +579,7 @@ export const KycApplicationForm = ({ user, onSubmitted }: KycApplicationFormProp
                 const docType = docTypeMapping[label];
                 const uploaded = uploadedDocs.find(d => d.preview === label);
                 return (
-                  <div key={label} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
+                  <FileDropTarget key={label} onFile={(f) => acceptDoc(f, label)} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <FileText className="w-5 h-5 text-gray-400 shrink-0" />
                       <div className="min-w-0">
@@ -609,7 +615,7 @@ export const KycApplicationForm = ({ user, onSubmitted }: KycApplicationFormProp
                         </>
                       )}
                     </div>
-                  </div>
+                  </FileDropTarget>
                 );
               })}
             </div>

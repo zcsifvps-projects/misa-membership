@@ -6,6 +6,8 @@ import { Label } from '@/components/ui/label';
 import { toast } from '@/components/ui/use-toast';
 import { memberService } from '@/services/memberService';
 import { FinanceAccount } from '@/types';
+import { Textarea } from '@/components/ui/textarea';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 /** Admin only: create the finance accounts that record and confirm payments. They set their own password by email. */
 export const FinanceAccountsTab = () => {
@@ -17,6 +19,16 @@ export const FinanceAccountsTab = () => {
   const [email, setEmail] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deactivating, setDeactivating] = useState<FinanceAccount | null>(null);
+  const [reason, setReason] = useState('');
+
+  const act = async (a: FinanceAccount, fn: () => Promise<void>, done: string) => {
+    setBusyId(a.id);
+    try { await fn(); toast({ title: done }); await load(); }
+    catch (e) { toast({ title: 'That did not work', description: e instanceof Error ? e.message : 'Try again.', variant: 'destructive' }); }
+    finally { setBusyId(null); }
+  };
 
   const load = useCallback(async () => {
     setLoadError('');
@@ -78,15 +90,50 @@ export const FinanceAccountsTab = () => {
                       <p className="break-words font-semibold text-misa-ink">{a.firstName} {a.lastName}</p>
                       <p className="break-words text-sm text-misa-muted [overflow-wrap:anywhere]">{a.email}</p>
                     </div>
-                    <span className={a.passwordSet ? 'rounded-full bg-misa-success-tint px-2 py-0.5 text-xs font-medium text-misa-success' : 'rounded-full bg-misa-pending-tint px-2 py-0.5 text-xs font-medium text-misa-pending-text'}>
-                      {a.passwordSet ? 'Active' : 'Invite sent, password not set'}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <span className={a.active === false ? 'rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-misa-muted'
+                        : a.passwordSet ? 'rounded-full bg-misa-success-tint px-2 py-0.5 text-xs font-medium text-misa-success' : 'rounded-full bg-misa-pending-tint px-2 py-0.5 text-xs font-medium text-misa-pending-text'}>
+                        {a.active === false ? 'Deactivated' : a.passwordSet ? 'Active' : 'Invite sent, password not set'}
+                      </span>
+                      {a.active !== false && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-misa-muted">{a.twoFactorEnabled ? 'Two-step on' : 'Two-step off'}</span>}
+                      {a.active === false ? (
+                        <Button size="sm" variant="outline" disabled={busyId === a.id} onClick={() => act(a, () => memberService.reactivateFinanceAccount(a.id), 'Account reactivated')}>Reactivate</Button>
+                      ) : (
+                        <>
+                          <Button size="sm" variant="outline" disabled={busyId === a.id} onClick={() => act(a, () => memberService.resendFinanceInvite(a.id), a.passwordSet ? 'Password link sent' : 'Invite sent again')}>
+                            {a.passwordSet ? 'Send password link' : 'Resend invite'}
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-misa-danger" disabled={busyId === a.id} onClick={() => { setReason(''); setDeactivating(a); }}>Deactivate</Button>
+                        </>
+                      )}
+                    </div>
+                    {a.lastLogin && <p className="basis-full text-xs text-misa-muted">Last sign-in {new Date(a.lastLogin).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>}
                   </li>
                 ))}
               </ul>
             )}
         </CardContent>
       </Card>
+
+      <Dialog open={!!deactivating} onOpenChange={(o) => { if (!o) setDeactivating(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Deactivate {deactivating?.firstName} {deactivating?.lastName}?</DialogTitle>
+            <DialogDescription>They are signed out at once and cannot sign in until reactivated. Payments they recorded stay as they are. The reason goes in the audit log.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="fa-reason">Reason</Label>
+            <Textarea id="fa-reason" rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Left MISA Zambia on 30 November 2026" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeactivating(null)}>Keep active</Button>
+            <Button variant="destructive" disabled={reason.trim().length < 5 || !deactivating || busyId === deactivating?.id}
+              onClick={() => { const a = deactivating!; setDeactivating(null); act(a, () => memberService.deactivateFinanceAccount(a.id, reason.trim()), 'Account deactivated'); }}>
+              Deactivate
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

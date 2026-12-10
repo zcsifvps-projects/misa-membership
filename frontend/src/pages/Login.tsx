@@ -110,7 +110,7 @@ const Login = () => {
             )}
             {mode === 'login' && needOtp && (
             <div className="space-y-2">
-              <Label htmlFor="otp" className="text-gray-700">Two-factor code</Label>
+              <Label htmlFor="otp" className="text-gray-700">Two-step sign-in code</Label>
               <Input
                 id="otp"
                 inputMode="text"

@@ -34,6 +34,7 @@ interface SidebarProps {
 }
 
 export const Sidebar = ({ activeTab, setActiveTab, isAdmin, isFinance = false, waitingPayments = 0, canAccessMemberFeatures, hasPermission, certificate, logout, user, registrationStatus, isOpen = false, onClose, collapsed = false, onToggleCollapse }: SidebarProps) => {
+  const isStaffUser = isAdmin || isFinance;
   const handleNav = (tab: string) => { setActiveTab(tab); onClose?.(); };
   const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
   const logoutButton = (
@@ -154,9 +155,10 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, isFinance = false, w
             <GroupHeader id="settings" icon={<Settings className="mr-3 h-4 w-4 shrink-0" />} label="Settings" />
             {isGroupOpen("settings") && (
               <div className="mt-1 space-y-1">
-                <Button title="My Profile" variant={activeTab === "profile" ? "default" : "ghost"} className={childCls(activeTab === "profile")} onClick={() => handleNav("profile")}><span className="truncate sb-label">My Profile</span></Button>
-                {isAdmin && <Button title="Membership Tiers" variant={activeTab === "subscription" ? "default" : "ghost"} className={childCls(activeTab === "subscription")} onClick={() => handleNav("subscription")}><span className="truncate sb-label">Membership Tiers</span></Button>}
-                {isAdmin && <Button title="Certificate" variant={activeTab === "settings" ? "default" : "ghost"} className={childCls(activeTab === "settings")} onClick={() => handleNav("settings")}><span className="truncate sb-label">Certificate</span></Button>}
+                {/* Staff: "My account" (profile, password, two-step sign-in, sign-ins, e-mails). Members keep "My Profile". */}
+                <Button title={isStaffUser ? "My account" : "My Profile"} variant={activeTab === "profile" ? "default" : "ghost"} className={childCls(activeTab === "profile")} onClick={() => handleNav("profile")}><span className="truncate sb-label">{isStaffUser ? "My account" : "My Profile"}</span></Button>
+                {isAdmin && <Button title="Organisation settings" variant={activeTab === "settings" ? "default" : "ghost"} className={childCls(activeTab === "settings")} onClick={() => handleNav("settings")}><span className="truncate sb-label">Organisation settings</span></Button>}
+                {isAdmin && <Button title="Membership tiers" variant={activeTab === "subscription" ? "default" : "ghost"} className={childCls(activeTab === "subscription")} onClick={() => handleNav("subscription")}><span className="truncate sb-label">Membership tiers</span></Button>}
               </div>
             )}
           </div>

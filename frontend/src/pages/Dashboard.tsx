@@ -25,7 +25,7 @@ import { ManualChangesTab } from '@/components/dashboard/ManualChangesTab';
 import { toast } from 'sonner';
 import { Megaphone as MegaphoneIcon, Menu } from 'lucide-react';
 // Tabs that KPI cards and other links can open through /dashboard?tab=...
-const LINKABLE_TABS = new Set(['overview', 'members', 'approvals', 'payments', 'analytics', 'announcements', 'subscription', 'profile', 'notifications', 'finance-accounts', 'manual-changes', 'audit', 'backup']);
+const LINKABLE_TABS = new Set(['overview', 'members', 'approvals', 'payments', 'analytics', 'announcements', 'subscription', 'profile', 'notifications', 'finance-accounts', 'manual-changes', 'audit', 'backup', 'settings']);
 
 const Dashboard = () => {
   usePageMeta({ title: 'Dashboard | MISA Zambia Membership Platform', path: '/dashboard', noindex: true });
@@ -67,6 +67,13 @@ const Dashboard = () => {
     }
     setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams]);
+  // MISA requires two-step sign-in for this staff role and it is not on yet: only My account is available (the server
+  // refuses everything else too). Any other tab bounces back here until it is set up. (Declared after the link handler
+  // above so that, when both run together, this one wins.)
+  const mustSetUp2fa = !!user?.twoFactorSetupRequired;
+  useEffect(() => {
+    if (mustSetUp2fa && activeTab !== 'profile') setActiveTab('profile');
+  }, [mustSetUp2fa, activeTab]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop: the menu can shrink to an icon rail; the choice is remembered on this device.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => { try { return localStorage.getItem('sidebarCollapsed') === '1'; } catch { return false; } });

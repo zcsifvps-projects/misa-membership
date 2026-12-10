@@ -62,6 +62,9 @@ export interface RolePermissions {
 }
 
 export interface User {
+  /** Staff only (from /api/auth/me): two-step sign-in is on / must be turned on before using the dashboard. */
+  twoFactorEnabled?: boolean;
+  twoFactorSetupRequired?: boolean;
   id: string;
   currentValidUntil?: string | null;
   email: string;
@@ -357,6 +360,9 @@ export interface PaymentsModeInfo {
 export interface PaymentDue {
   amountDue: number | null; kind: 'registration' | 'renewal'; isAssociate: boolean; membershipTier: string | null;
   memberNumber: string | null; canReport: boolean; openReports: number; maxOpenReports: number;
+  /** End of the latest membership (null = never had one). Renewal opens renewalWindowDays before it; no grace period. */
+  membershipEndDate?: string | null; renewalOpensAt?: string | null; renewalOpen?: boolean; membershipExpired?: boolean;
+  daysLeft?: number | null; renewalWindowDays?: number;
 }
 
 export interface PaymentSummary { monthTotal: number; monthCount: number; waiting: number; totalReceived: number; totalCount: number }
@@ -368,7 +374,22 @@ export interface PaymentMemberMatch {
 }
 
 export interface ManualChange { id: string; timestamp: string; action: string; who: string; whoEmail: string; member: string | null; description: string; reason: string | null }
-export interface FinanceAccount { id: string; firstName: string; lastName: string; email: string; createdAt: string; passwordSet: boolean }
+export interface FinanceAccount { id: string; firstName: string; lastName: string; email: string; createdAt: string; passwordSet: boolean; active?: boolean; twoFactorEnabled?: boolean; lastLogin?: string | null }
+
+/** Settings > Organisation settings (GET/PUT /api/config/org). See backend/src/orgSettings.ts. */
+export interface OrgSettings {
+  renewalWindowDays: number;
+  firstReminderDays: number;
+  secondReminderDays: number;
+  sendExpiredNotice: boolean;
+  financialYearStartMonth: number;
+  receiptFooter: string;
+  require2faAdmin: boolean;
+  require2faFinance: boolean;
+  staffSessionHours: number;
+}
+export interface NotifySettings { paymentReported: boolean; applicationSubmitted: boolean }
+export interface SignInEvent { id: string; action: string; timestamp: string; ipAddress?: string | null; userAgent?: string | null }
 
 export interface MobileMoneyCollectionRequest {
   userId: string;

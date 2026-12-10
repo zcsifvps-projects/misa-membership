@@ -242,9 +242,8 @@ misa-platform/
 │   ├── src/
 │   │   ├── server.ts             # routes, auth, uploads, payments, backups
 │   │   ├── emailTemplates.ts, mailer.ts
-│   │   ├── primePayIntegration.ts, dpoPayIntegration.ts
-│   │   ├── membershipFees.ts
-│   │   └── seed*.ts, setAdminPassword.ts
+│   │   ├── primePayIntegration.ts
+│   │   └── seedAdmins.ts, seedCertConfig.ts, setAdminPassword.ts
 │   └── tests/security.test.mjs
 ├── frontend/                     # React + Vite site
 │   ├── .env.example

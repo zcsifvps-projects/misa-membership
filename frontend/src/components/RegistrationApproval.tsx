@@ -117,7 +117,7 @@ export const RegistrationApproval = ({ initialApplicationId }: RegistrationAppro
 
   const handleApprove = async (applicationId: string) => {
     try {
-      const approved = await memberService.approveRegistrationApplication(applicationId, 'admin-1', 'Application approved');
+      const approved = await memberService.approveRegistrationApplication(applicationId, 'Application approved');
       if (!approved) {
         throw new Error('Approval did not return an updated application');
       }
@@ -151,7 +151,6 @@ export const RegistrationApproval = ({ initialApplicationId }: RegistrationAppro
     try {
       const rejected = await memberService.rejectRegistrationApplication(
         selectedApplication.id,
-        'admin-1',
         rejectReason
       );
       if (!rejected) {
@@ -210,7 +209,7 @@ export const RegistrationApproval = ({ initialApplicationId }: RegistrationAppro
     if (!selectedApplication) return;
 
     try {
-      const reactivated = await memberService.reactivateRegistrationApplication(selectedApplication.id, 'admin-1', reactivateNotes);
+      const reactivated = await memberService.reactivateRegistrationApplication(selectedApplication.id, reactivateNotes);
       if (!reactivated) {
         throw new Error('Reactivation did not return an updated application');
       }

@@ -24,6 +24,12 @@ Minimum for production: `DATABASE_URL`, `PORT=3002`, a NEW `JWT_SECRET` (`openss
 the four `SMTP_*` values plus `SMTP_FROM` (Brevo). The three `PRIMEPAY_*` values are needed only if you switch members to online payment; by default members pay MISA directly (see `docs/PAYMENTS.md`).
 Never reuse a secret that was ever shown in a chat, a screenshot or a committed file.
 
+With `NODE_ENV=production` the API refuses to start (and pm2 shows the reason in `pm2 logs misa-server`) if
+`DATABASE_URL` or `APP_BASE_URL` is missing, if `APP_BASE_URL` is not a public `https://` address, or if `JWT_SECRET`
+is shorter than 32 characters. Card payments additionally need `PRIMEPAY_CARD_BASE_URL`; there is no built-in card address.
+There is no demo seed any more: a fresh database gets only the real tiers (created on first start), the two admins
+(`npm run seed:admins`) and the certificate signatories (`npm run seed:cert`).
+
 ## 4. First build and start
     cd frontend && npm install --legacy-peer-deps && npm run build && cd ..
     cd backend && npm install --legacy-peer-deps && npx prisma generate && npx prisma db push   # also run after any update that adds columns

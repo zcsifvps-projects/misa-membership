@@ -19,7 +19,6 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapCollectionStatus, type PrimePayCallbackPayload } from './primePayIntegration';
-import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
 import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
@@ -33,13 +32,26 @@ const app = express();
 // from X-Forwarded-For without allowing clients to spoof it.
 app.set('trust proxy', 1);
 const prisma = new PrismaClient();
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3002;
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
   console.error('FATAL: JWT_SECRET is not set in environment. Refusing to start.');
   process.exit(1);
 }
-const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:5173';
+const APP_BASE_URL = process.env.APP_BASE_URL || 'http://localhost:8080';
+// Production must be configured explicitly: links in e-mails, CORS and the database all depend on these.
+// A development default (localhost) silently reaching members would be worse than refusing to start.
+if (process.env.NODE_ENV === 'production') {
+  const problems: string[] = [];
+  if (!process.env.DATABASE_URL) problems.push('DATABASE_URL is not set');
+  if (!process.env.APP_BASE_URL) problems.push('APP_BASE_URL is not set');
+  else if (!/^https:\/\//.test(process.env.APP_BASE_URL) || /localhost|127\.0\.0\.1/.test(process.env.APP_BASE_URL)) problems.push('APP_BASE_URL must be the public https address');
+  if ((JWT_SECRET as string).length < 32) problems.push('JWT_SECRET must be at least 32 characters');
+  if (problems.length) {
+    console.error(`FATAL: production configuration is incomplete: ${problems.join('; ')}. Refusing to start.`);
+    process.exit(1);
+  }
+}
 const PRIMEPAY_API_KEY = process.env.PRIMEPAY_API_KEY || '';
 const PRIMEPAY_CALLBACK_USERNAME = process.env.PRIMEPAY_CALLBACK_USERNAME || '';
 const PRIMEPAY_CALLBACK_PASSWORD = process.env.PRIMEPAY_CALLBACK_PASSWORD || '';
@@ -675,89 +687,6 @@ const formatFileSize = (bytes: number) => {
   const sizes = ['Bytes', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${Number.parseFloat((bytes / k ** i).toFixed(2))} ${sizes[i]}`;
-};
-
-const computeNextRun = (frequency: string, from = new Date()) => {
-  const next = new Date(from);
-  const normalized = (frequency || '').toLowerCase();
-  if (normalized === 'hourly') next.setHours(next.getHours() + 1);
-  else if (normalized === 'daily') next.setDate(next.getDate() + 1);
-  else if (normalized === 'weekly') next.setDate(next.getDate() + 7);
-  else if (normalized === 'monthly') next.setMonth(next.getMonth() + 1);
-  else next.setDate(next.getDate() + 1);
-  return next;
-};
-
-let backupBootstrapPromise: Promise<void> | null = null;
-const ensureBackupDefaults = async () => {
-  if (backupBootstrapPromise) {
-    await backupBootstrapPromise;
-    return;
-  }
-
-  backupBootstrapPromise = (async () => {
-    const configCount = await prisma.backupconfig.count();
-    if (configCount === 0) {
-      const now = new Date();
-      const defaults = [
-        {
-          name: 'Daily Full Backup',
-          type: 'full',
-          frequency: 'daily',
-          retentionDays: 30,
-          storageLocation: 's3://backups/misa-zambia/daily',
-          compressionEnabled: true,
-          encryptionEnabled: true
-        },
-        {
-          name: 'Hourly Incremental Backup',
-          type: 'incremental',
-          frequency: 'hourly',
-          retentionDays: 7,
-          storageLocation: 's3://backups/misa-zambia/hourly',
-          compressionEnabled: true,
-          encryptionEnabled: true
-        },
-        {
-          name: 'Weekly Full Backup',
-          type: 'full',
-          frequency: 'weekly',
-          retentionDays: 90,
-          storageLocation: 's3://backups/misa-zambia/weekly',
-          compressionEnabled: true,
-          encryptionEnabled: true
-        }
-      ];
-
-      for (const config of defaults) {
-        await prisma.backupconfig.create({
-          data: {
-            id: uuidv4(),
-            ...config,
-            nextRun: computeNextRun(config.frequency, now)
-          }
-        });
-      }
-    }
-
-    const drPlanCount = await prisma.disasterrecoveryplan.count();
-    if (drPlanCount === 0) {
-      await prisma.disasterrecoveryplan.create({
-        data: {
-          id: uuidv4(),
-          name: 'Primary DR Plan',
-          description: 'Primary disaster recovery plan for system restoration',
-          rto: 240,
-          rpo: 60,
-          enabled: true,
-          testStatus: 'pending',
-          nextTest: computeNextRun('monthly')
-        }
-      });
-    }
-  })();
-
-  await backupBootstrapPromise;
 };
 
 const syncMembershipAccessState = async (userId: string) => {
@@ -1436,10 +1365,28 @@ app.put('/api/members/:id', authenticateToken, async (req, res) => {
     if (Object.keys(data).filter((k) => k !== 'updatedAt').length === 0) {
       return res.status(400).json({ error: 'No editable fields supplied' });
     }
+    const before = isAdmin && data.membershipStatus !== undefined
+      ? await prisma.user.findUnique({ where: { id: req.params.id }, select: { membershipStatus: true } })
+      : null;
     const updated = await prisma.user.update({
       where: { id: req.params.id },
       data,
     });
+    // An administrator's status change (suspend, reactivate, ...) is recorded with its reason and the admin's
+    // identity from the session.
+    if (before && before.membershipStatus !== updated.membershipStatus) {
+      const reason = typeof body.statusReason === 'string' ? body.statusReason.trim().slice(0, 500) : '';
+      const actor = await prisma.user.findUnique({ where: { id: requester.id }, select: { firstName: true, lastName: true, email: true } });
+      await logAction({
+        action: 'member.status.changed', category: 'member',
+        userId: requester.id, userName: actor ? `${actor.firstName} ${actor.lastName}`.trim() : 'Administrator',
+        userEmail: actor?.email || '', userRole: 'admin',
+        targetId: updated.id, targetType: 'user', targetName: `${updated.firstName} ${updated.lastName}`.trim(),
+        description: `Membership status changed from ${before.membershipStatus} to ${updated.membershipStatus}${reason ? `: ${reason}` : ''}`,
+        metadata: { from: before.membershipStatus, to: updated.membershipStatus, reason: reason || null },
+        ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
+      });
+    }
     res.json(publicUser(updated));
   } catch (err) {
     console.error('PUT /api/members/:id failed:', err);
@@ -1909,7 +1856,7 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
       category: 'application',
-      userId: req.body.userId || 'anonymous',
+      userId: actorOf(req).userId,
       userName: `${firstName} ${lastName}`,
       userEmail: email,
       userRole: 'applicant',
@@ -1947,7 +1894,7 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
       data: {
         status: 'approved',
         approvedAt: new Date(),
-        approvedBy: req.body.approvedBy || 'system',
+        approvedBy: actorOf(req).userId,
         notes: req.body.notes
       }
     });
@@ -1963,7 +1910,7 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
         data: {
           registrationStatus: 'approved',
           approvalDate: new Date(),
-          approvedBy: req.body.approvedBy || 'system',
+          approvedBy: actorOf(req).userId,
           // Update with any richer KYC data from the application
           firstName: appRecord.firstName,
           lastName: appRecord.lastName,
@@ -2027,7 +1974,7 @@ app.post('/api/applications/:id/approve', requireAdmin, async (req, res) => {
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
       category: 'member',
-      userId: req.body.approvedBy || 'system',
+      userId: actorOf(req).userId,
       userName: 'Administrator',
       userEmail: actorOf(req).userEmail,
       userRole: 'admin',
@@ -2180,7 +2127,7 @@ app.post('/api/applications/:id/reject', requireAdmin, async (req, res) => {
       data: {
         status: 'rejected',
         rejectedAt: new Date(),
-        rejectedBy: req.body.rejectedBy || 'system',
+        rejectedBy: actorOf(req).userId,
         rejectionReason: req.body.rejectionReason,
         notes: req.body.notes
       }
@@ -4113,13 +4060,16 @@ app.put('/api/backup/reminder', requireAdmin, async (req, res) => {
 
 // ==================== MEMBERSHIP CONFIG ====================
 
+// Tiers created on a fresh database. Only facts published by MISA (frontend/src/content/membership.json) are used:
+// no benefits are invented here. Administrators add or change benefits and prices in Settings > Tiers; an existing
+// row is never overwritten.
 const DEFAULT_TIERS = [
-  { tier: 'bronze', name: 'Bronze', price: 200, billingPeriod: 'yearly', features: JSON.stringify(['Under 5 years experience with MISA Zambia','Member directory access','Basic event registration','Email notifications','Community forum access','Access to legal defense fund','Networking with local and international bodies']) },
-  { tier: 'silver', name: 'Silver', price: 300, billingPeriod: 'yearly', features: JSON.stringify(['5-9 years experience with MISA Zambia','All Bronze features','Priority event registration','Monthly newsletter','Discount on workshops','Member badge','Voting rights at AGM']) },
-  { tier: 'gold',   name: 'Gold',   price: 500, billingPeriod: 'yearly', features: JSON.stringify(['More than 10 years experience with MISA Zambia','All Silver features','Exclusive events access','1-on-1 mentorship','Premium support','Annual conference ticket','NGC election eligibility']) },
-  { tier: 'student', name: 'Student', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For journalism/media studies students','Must be endorsed by institution','Student networking events','Mentorship programs','Internship opportunities','Educational resources','Access to legal defense fund']) },
-  { tier: 'institutional', name: 'Institutional', price: 2000, billingPeriod: 'yearly', features: JSON.stringify(['For media houses: radio, newspapers, online publishers','State-owned media houses are not eligible','Corporate branding','Advisory services','Partner networking events','Unlimited team member access']) },
-  { tier: 'associate', name: 'Associate', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For media training institutions and journalists associations','Organisations sharing MISA Zambia values','Access to MISA events','Digital membership card']) },
+  { tier: 'bronze', name: 'Bronze', price: 200, billingPeriod: 'yearly', features: JSON.stringify(['Under 5 years’ experience with MISA Zambia']) },
+  { tier: 'silver', name: 'Silver', price: 300, billingPeriod: 'yearly', features: JSON.stringify(['5–9 years’ experience with MISA Zambia']) },
+  { tier: 'gold',   name: 'Gold',   price: 500, billingPeriod: 'yearly', features: JSON.stringify(['More than 10 years’ experience with MISA Zambia']) },
+  { tier: 'student', name: 'Student', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For journalism and media studies students', 'Endorsement from your institution required']) },
+  { tier: 'institutional', name: 'Institutional', price: 2000, billingPeriod: 'yearly', features: JSON.stringify(['For media houses: radio stations, newspapers and online publishers', 'State-owned media houses are not eligible']) },
+  { tier: 'associate', name: 'Associate', price: 100, billingPeriod: 'yearly', features: JSON.stringify(['For media training institutions, journalists’ associations and organisations that share MISA Zambia’s values', 'Half the fee of the category applied for']) },
 ];
 
 async function ensureDefaultTiers() {

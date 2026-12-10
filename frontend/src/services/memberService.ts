@@ -5,16 +5,11 @@ import {
   Document, 
   Subscription,
   Payment,
-  MembershipLifecycle,
-  MembershipCategory,
   MembershipTier,
   MembershipStatus,
   RegistrationStatus,
   DocumentType,
-  LifecycleEvent,
-  UserRole,
   MemberStats,
-  AuditLog,
   MobileMoneyCollectionRequest,
   MobileMoneyCollectionResult,
   MobileMoneyProviderResponse,
@@ -88,326 +83,8 @@ async function fetchJson<T = any>(url: string, options: RequestInit = {}): Promi
   return response.json();
 }
 
-// Mock data for demonstration
-const mockRegistrationApplications: RegistrationApplication[] = [
-  {
-    id: 'app-1',
-    userId: 'user-123',
-    firstName: 'John',
-    lastName: 'Doe',
-    email: 'john.doe@example.com',
-    phone: '+1-555-0123',
-    dateOfBirth: '1990-05-15',
-    address: '123 Main St',
-    city: 'New York',
-    country: 'USA',
-    postalCode: '10001',
-    organization: 'Tech Corp',
-    jobTitle: 'Software Engineer',
-    membershipCategory: 'individual',
-    membershipTier: 'gold',
-    status: 'submitted',
-    applicationType: 'new',
-    documents: [
-      {
-        id: 'doc-1',
-        userId: 'user-123',
-        type: 'id_proof',
-        name: 'Government ID',
-        fileName: 'government_id.pdf',
-        fileSize: 1024 * 1024,
-        fileSizeFormatted: '1 MB',
-        mimeType: 'application/pdf',
-        url: '/uploads/documents/government_id.pdf',
-        status: 'pending',
-        uploadedAt: '2024-01-15T10:00:00Z',
-      },
-      {
-        id: 'doc-2',
-        userId: 'user-123',
-        type: 'photo',
-        name: 'Profile Photo',
-        fileName: 'profile_photo.jpg',
-        fileSize: 512 * 1024,
-        fileSizeFormatted: '512 KB',
-        mimeType: 'image/jpeg',
-        url: '/uploads/documents/profile_photo.jpg',
-        status: 'verified',
-        uploadedAt: '2024-01-15T10:30:00Z',
-        verifiedAt: '2024-01-15T11:00:00Z',
-        verifiedBy: 'admin-1',
-      },
-    ],
-    submittedAt: '2024-01-15T10:00:00Z',
-  },
-  {
-    id: 'app-2',
-    userId: 'user-456',
-    firstName: 'Jane',
-    lastName: 'Smith',
-    email: 'jane.smith@example.com',
-    phone: '+1-555-0456',
-    dateOfBirth: '1985-08-22',
-    address: '456 Oak Ave',
-    city: 'Los Angeles',
-    country: 'USA',
-    postalCode: '90001',
-    organization: 'Design Studio',
-    jobTitle: 'Creative Director',
-    membershipCategory: 'institutional',
-    membershipTier: 'institutional',
-    status: 'under_review',
-    documents: [
-      {
-        id: 'doc-3',
-        userId: 'user-456',
-        type: 'organization_proof',
-        name: 'Business License',
-        fileName: 'business_license.pdf',
-        fileSize: 2048 * 1024,
-        fileSizeFormatted: '2 MB',
-        mimeType: 'application/pdf',
-        url: '/uploads/documents/business_license.pdf',
-        status: 'verified',
-        uploadedAt: '2024-01-14T14:00:00Z',
-        verifiedAt: '2024-01-14T15:00:00Z',
-        verifiedBy: 'admin-1',
-      },
-    ],
-    submittedAt: '2024-01-14T14:00:00Z',
-    reviewedAt: '2024-01-15T09:00:00Z',
-    reviewedBy: 'Admin User',
-    applicationType: 'new',
-  },
-  {
-    id: 'app-3',
-    userId: 'user-789',
-    firstName: 'Robert',
-    lastName: 'Johnson',
-    email: 'robert.j@example.com',
-    phone: '+1-555-0789',
-    dateOfBirth: '1992-03-10',
-    address: '789 Pine Rd',
-    city: 'Chicago',
-    country: 'USA',
-    postalCode: '60601',
-    organization: 'University of Chicago',
-    jobTitle: 'Graduate Student',
-    membershipCategory: 'individual',
-    membershipTier: 'student',
-    status: 'approved',
-    documents: [
-      {
-        id: 'doc-4',
-        userId: 'user-789',
-        type: 'id_proof',
-        name: 'Student ID',
-        fileName: 'student_id.pdf',
-        fileSize: 768 * 1024,
-        fileSizeFormatted: '768 KB',
-        mimeType: 'application/pdf',
-        url: '/uploads/documents/student_id.pdf',
-        status: 'verified',
-        uploadedAt: '2024-01-13T12:00:00Z',
-        verifiedAt: '2024-01-13T13:00:00Z',
-        verifiedBy: 'admin-1',
-      },
-    ],
-    submittedAt: '2024-01-13T12:00:00Z',
-    approvedAt: '2024-01-14T10:00:00Z',
-    approvedBy: 'System Admin',
-    applicationType: 'new',
-  },
-];
-
-const mockDocuments: Document[] = [
-  {
-    id: 'doc-1',
-    userId: 'user-123',
-    type: 'id_proof',
-    name: 'Government ID',
-    fileName: 'government_id.pdf',
-    fileSize: 1024 * 1024,
-    fileSizeFormatted: '1 MB',
-    mimeType: 'application/pdf',
-    url: '/uploads/documents/government_id.pdf',
-    status: 'pending',
-    uploadedAt: '2024-01-15T10:00:00Z',
-  },
-  {
-    id: 'doc-2',
-    userId: 'user-123',
-    type: 'photo',
-    name: 'Profile Photo',
-    fileName: 'profile_photo.jpg',
-    fileSize: 512 * 1024,
-    fileSizeFormatted: '512 KB',
-    mimeType: 'image/jpeg',
-    url: '/uploads/documents/profile_photo.jpg',
-    status: 'verified',
-    uploadedAt: '2024-01-15T10:30:00Z',
-    verifiedAt: '2024-01-15T11:00:00Z',
-    verifiedBy: 'admin-1',
-  },
-  {
-    id: 'doc-cert-mock',
-    userId: '2',
-    type: 'certificate',
-    name: 'MISA Zambia Membership Certificate',
-    fileName: 'certificate_2.pdf',
-    fileSize: 512 * 1024,
-    fileSizeFormatted: '512 KB',
-    mimeType: 'application/pdf',
-    url: '/uploads/certificates/cert_2.pdf',
-    status: 'verified',
-    uploadedAt: '2024-02-15T10:30:00Z',
-    verifiedAt: '2024-02-15T11:00:00Z',
-    verifiedBy: 'system',
-  },
-];
-
-const mockMembershipCategories: MembershipCategoryConfig[] = [
-  {
-    category: 'individual',
-    name: 'Individual Membership',
-    description: 'For media professionals (Gold 10+ yrs, Silver 5-9 yrs, Bronze <5 yrs) and Students',
-    requirements: [
-      'Must be 18 years or older',
-      'Valid government-issued ID (NRC)',
-      'Proof of qualifications (for professionals)',
-      'Proof of status (for Students)',
-    ],
-    benefits: [
-      'Networking opportunities',
-      'Professional defence and reference letters',
-      'Scholarships and training opportunities',
-    ],
-    availableTiers: ['bronze', 'silver', 'gold', 'student'],
-    requiresDocuments: true,
-    requiredDocuments: ['id_proof', 'passport_photo', 'cv_resume', 'recommendation_letter', 'payment_proof'],
-    approvalRequired: true,
-  },
-  {
-    category: 'institutional',
-    name: 'Institutional Membership',
-    description: 'For media organizations and institutions',
-    requirements: [
-      'Must be a registered media institution',
-      'Proof of incorporation',
-      'Valid area of coverage details',
-    ],
-    benefits: [
-      'Institutional representation in MISA Zambia',
-      'Access to radio programme grants',
-      'Corporate networking and visibility',
-    ],
-    availableTiers: ['institutional'],
-    requiresDocuments: true,
-    requiredDocuments: ['organization_proof', 'payment_proof'],
-    approvalRequired: true,
-  },
-];
-
-const mockMembershipLifecycle: MembershipLifecycle[] = [
-  {
-    id: 'lifecycle-1',
-    userId: 'user-123',
-    event: 'registered',
-    newStatus: 'pending',
-    performedBy: 'user-123',
-    performedByRole: 'member',
-    performedAt: '2024-01-15T10:00:00Z',
-  },
-  {
-    id: 'lifecycle-2',
-    userId: 'user-123',
-    event: 'approved',
-    previousStatus: 'pending',
-    newStatus: 'active',
-    performedBy: 'admin-1',
-    performedByRole: 'admin',
-    performedAt: '2024-01-16T14:30:00Z',
-  },
-  {
-    id: 'lifecycle-3',
-    userId: 'user-123',
-    event: 'upgraded',
-    previousTier: 'bronze',
-    newTier: 'gold',
-    newStatus: 'active',
-    performedBy: 'user-123',
-    performedByRole: 'member',
-    performedAt: '2024-01-20T09:15:00Z',
-  },
-];
-
-const mockAuditLogs: AuditLog[] = [
-  {
-    id: 'log-1',
-    userId: 'user-123',
-    userName: 'John Doe',
-    userEmail: 'john.doe@example.com',
-    userRole: 'member',
-    action: 'member.update',
-    category: 'member',
-    timestamp: '2024-01-16T14:30:00Z',
-    description: 'User membership status changed from pending to active',
-    severity: 'info',
-    metadata: {
-      oldStatus: 'pending',
-      newStatus: 'active'
-    }
-  },
-  {
-    id: 'log-2',
-    userId: 'user-456',
-    userName: 'Jane Smith',
-    userEmail: 'jane.smith@example.com',
-    userRole: 'member',
-    action: 'member.reject',
-    category: 'member',
-    timestamp: '2024-01-15T10:00:00Z',
-    description: 'User registration application rejected',
-    severity: 'warning',
-    metadata: {
-      oldStatus: 'submitted',
-      newStatus: 'rejected'
-    }
-  },
-  {
-    id: 'log-3',
-    userId: 'user-789',
-    userName: 'Robert Johnson',
-    userEmail: 'robert.j@example.com',
-    userRole: 'member',
-    action: 'member.update',
-    category: 'member',
-    timestamp: '2024-01-14T10:00:00Z',
-    description: 'User membership status changed from active to suspended',
-    severity: 'warning',
-    metadata: {
-      oldStatus: 'active',
-      newStatus: 'suspended'
-    }
-  },
-];
-
-export interface MembershipCategoryConfig {
-  category: MembershipCategory;
-  name: string;
-  description: string;
-  requirements: string[];
-  benefits: string[];
-  availableTiers: MembershipTier[];
-  requiresDocuments: boolean;
-  requiredDocuments: DocumentType[];
-  approvalRequired: boolean;
-}
-
 class MemberService {
   private static instance: MemberService;
-  private members: User[] = [];
-  private logs: AuditLog[] = [];
 
   static getInstance(): MemberService {
     if (!MemberService.instance) {
@@ -416,81 +93,7 @@ class MemberService {
     return MemberService.instance;
   }
 
-  constructor() {
-    this.logs = [...mockAuditLogs];
-    // Initialize with mock members
-    this.members = [
-      {
-        id: '2',
-        email: 'member@example.com',
-        firstName: 'Roan',
-        lastName: 'FM',
-        role: 'member',
-        membershipStatus: 'active',
-        membershipTier: 'institutional',
-        membershipCategory: 'institutional',
-        phone: '+260 976 185466',
-        address: 'Luanshya, Zambia',
-        city: 'Luanshya',
-        country: 'Zambia',
-        postalCode: '10101',
-        organization: 'Roan FM Radio Station',
-        jobTitle: 'Station Manager',
-        createdAt: '2024-01-15T10:00:00Z',
-        updatedAt: '2024-01-15T10:00:00Z',
-        registrationStatus: 'approved',
-        registrationDate: '2024-01-15T10:00:00Z',
-        approvalDate: '2024-01-16T14:30:00Z',
-        approvedBy: 'admin-1',
-      },
-      {
-        id: '3',
-        email: 'jane.smith@example.com',
-        firstName: 'Jane',
-        lastName: 'Smith',
-        role: 'member',
-        membershipStatus: 'pending',
-        membershipTier: 'silver',
-        membershipCategory: 'individual',
-        phone: '+1-555-0456',
-        address: '456 Oak Ave',
-        city: 'Los Angeles',
-        country: 'USA',
-        postalCode: '90001',
-        dateOfBirth: '1985-08-22',
-        organization: 'Design Studio',
-        jobTitle: 'Creative Director',
-        createdAt: '2024-01-14T14:00:00Z',
-        updatedAt: '2024-01-14T14:00:00Z',
-        registrationStatus: 'submitted',
-        registrationDate: '2024-01-14T14:00:00Z',
-      },
-      {
-        id: '4',
-        email: 'robert.johnson@example.com',
-        firstName: 'Robert',
-        lastName: 'Johnson',
-        role: 'member',
-        membershipStatus: 'suspended',
-        membershipTier: 'student',
-        membershipCategory: 'individual',
-        phone: '+1-555-0789',
-        address: '789 Pine Rd',
-        city: 'Chicago',
-        country: 'USA',
-        postalCode: '60601',
-        dateOfBirth: '1992-03-10',
-        organization: 'University of Chicago',
-        jobTitle: 'Graduate Student',
-        createdAt: '2024-01-13T12:00:00Z',
-        updatedAt: '2024-01-13T12:00:00Z',
-        registrationStatus: 'approved',
-        registrationDate: '2024-01-13T12:00:00Z',
-        approvalDate: '2024-01-14T10:00:00Z',
-        approvedBy: 'admin-1',
-      },
-    ];
-  }
+  private constructor() {}
 
   // Registration Applications
   // `status` is one status, or a comma separated list such as 'submitted,under_review'.
@@ -541,18 +144,18 @@ class MemberService {
     }
   }
 
-  async approveRegistrationApplication(id: string, approvedBy: string, notes?: string): Promise<RegistrationApplication | null> {
+  async approveRegistrationApplication(id: string, notes?: string): Promise<RegistrationApplication | null> {
     const data = await fetchJson(`${API_BASE}/applications/${id}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ approvedBy, notes }),
+      body: JSON.stringify({ notes }), // the approving admin is taken from the session on the server
     });
     return data.application;
   }
 
-  async rejectRegistrationApplication(id: string, rejectedBy: string, rejectionReason: string, notes?: string): Promise<RegistrationApplication | null> {
+  async rejectRegistrationApplication(id: string, rejectionReason: string, notes?: string): Promise<RegistrationApplication | null> {
     return fetchJson(`${API_BASE}/applications/${id}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ rejectedBy, rejectionReason, notes }),
+      body: JSON.stringify({ rejectionReason, notes }),
     });
   }
 
@@ -588,10 +191,10 @@ class MemberService {
     });
   }
 
-  async reactivateRegistrationApplication(id: string, reactivatedBy: string, notes?: string): Promise<RegistrationApplication | null> {
+  async reactivateRegistrationApplication(id: string, notes?: string): Promise<RegistrationApplication | null> {
     return fetchJson(`${API_BASE}/applications/${id}/reactivate`, {
       method: 'POST',
-      body: JSON.stringify({ reactivatedBy, notes }),
+      body: JSON.stringify({ notes }),
     });
   }
 
@@ -883,33 +486,17 @@ class MemberService {
     });
   }
 
-  async updateMembershipStatus(
-    userId: string, 
-    newStatus: MembershipStatus, 
-    reason: string, 
-    performedBy: string, 
-    performedByRole: UserRole
-  ): Promise<User | null> {
-    const user = await this.getMemberById(userId);
-    if (!user) return null;
-
-    // Add lifecycle event
-    await this.addLifecycleEvent({
-      userId,
-      event: this.getStatusChangeEvent(newStatus),
-      previousStatus: user.membershipStatus,
-      newStatus,
-      reason,
-      performedBy,
-      performedByRole,
-    });
-
-    // Update user status
-    return this.updateMemberProfile(userId, {
-      membershipStatus: newStatus,
-      updatedAt: new Date().toISOString(),
+  /**
+   * Admin status change (suspend, reactivate, ...). The server records the reason in the audit log and takes
+   * the administrator from the session, never from the browser.
+   */
+  async updateMembershipStatus(userId: string, newStatus: MembershipStatus, reason: string): Promise<User> {
+    return fetchJson(`${API_BASE}/members/${encodeURIComponent(userId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ membershipStatus: newStatus, statusReason: reason }),
     });
   }
+
 
   // Document Management
   async uploadDocument(userId: string, file: File, type: DocumentType): Promise<Document> {
@@ -989,36 +576,6 @@ class MemberService {
     } catch {
       return null;
     }
-  }
-
-  // Membership Categories
-  async getMembershipCategories(): Promise<MembershipCategoryConfig[]> {
-    await new Promise(resolve => setTimeout(resolve, 200));
-    return [...mockMembershipCategories];
-  }
-
-  async getMembershipCategory(category: MembershipCategory): Promise<MembershipCategoryConfig | null> {
-    await new Promise(resolve => setTimeout(resolve, 200));
-    return mockMembershipCategories.find(config => config.category === category) || null;
-  }
-
-  // Membership Lifecycle
-  async getMembershipLifecycle(userId: string): Promise<MembershipLifecycle[]> {
-    await new Promise(resolve => setTimeout(resolve, 300));
-    return mockMembershipLifecycle.filter(event => event.userId === userId);
-  }
-
-  async addLifecycleEvent(event: Omit<MembershipLifecycle, 'id' | 'performedAt'>): Promise<MembershipLifecycle> {
-    await new Promise(resolve => setTimeout(resolve, 300));
-    
-    const newEvent: MembershipLifecycle = {
-      ...event,
-      id: Date.now().toString(),
-      performedAt: new Date().toISOString(),
-    };
-    
-    mockMembershipLifecycle.unshift(newEvent);
-    return newEvent;
   }
 
   // Member Statistics
@@ -1106,24 +663,6 @@ class MemberService {
     });
 
     return Array.from(allowedTypes);
-  }
-
-  // Membership Status Management
-  private getStatusChangeEvent(newStatus: MembershipStatus): LifecycleEvent {
-    const eventMap: Record<MembershipStatus, LifecycleEvent> = {
-      pending: 'registered',
-      active: 'activated',
-      inactive: 'suspended',
-      suspended: 'suspended',
-      expired: 'expired',
-    };
-    return eventMap[newStatus];
-  }
-
-  // Cleanup
-  cleanup(): void {
-    this.logs = [];
-    this.members = [];
   }
 
   // Announcements

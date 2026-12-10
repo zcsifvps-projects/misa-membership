@@ -37,13 +37,6 @@ interface TierConfig {
 }
 
 
-const DEFAULT_TIERS: TierConfig[] = [
-  { tier: 'student', name: 'Student', price: 100, currency: 'ZMW', billingPeriod: 'yearly', features: ['For journalism/media studies students', 'Must be endorsed by institution', 'Access to MISA events', 'Digital membership card'], isActive: true },
-  { tier: 'bronze', name: 'Bronze', price: 200, currency: 'ZMW', billingPeriod: 'yearly', features: ['Under 5 years experience with MISA Zambia', 'Access to MISA events', 'Newsletter subscription', 'Digital membership card'], isActive: true },
-  { tier: 'silver', name: 'Silver', price: 300, currency: 'ZMW', billingPeriod: 'yearly', features: ['5-9 years experience with MISA Zambia', 'Access to all MISA events', 'Newsletter subscription', 'Digital membership card', 'Voting rights'], isActive: true },
-  { tier: 'gold', name: 'Gold', price: 500, currency: 'ZMW', billingPeriod: 'yearly', features: ['10+ years experience with MISA Zambia', 'Full access to all MISA events', 'Newsletter subscription', 'Digital membership card', 'Voting rights', 'Priority support'], isActive: true },
-  { tier: 'institutional', name: 'Institutional', price: 2000, currency: 'ZMW', billingPeriod: 'yearly', features: ['Radio stations, newspapers, online publishers', 'No state media', 'Full institutional access', 'Multiple staff memberships', 'Priority support'], isActive: true },
-];
 
 export const SubscriptionTab = ({
   user,
@@ -90,9 +83,11 @@ export const SubscriptionTab = ({
     try {
       setLoadingTiers(true);
       const data = await memberService.getMembershipConfig();
-      setTiers(data && data.length > 0 ? data : DEFAULT_TIERS);
+      // Prices and tiers come only from Settings (membership-config); there is no built-in price list to go stale.
+      setTiers(data || []);
     } catch {
-      setTiers(DEFAULT_TIERS);
+      setTiers([]);
+      toast.error('Membership plans could not be loaded. Refresh the page to try again.');
     } finally {
       setLoadingTiers(false);
     }

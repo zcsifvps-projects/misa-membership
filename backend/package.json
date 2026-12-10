@@ -9,7 +9,6 @@
     "build": "tsc",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
-    "seed": "ts-node src/seed.ts",
     "test:security": "node --test tests/security.test.mjs",
     "typecheck": "tsc --noEmit",
     "db:push": "prisma db push",
@@ -20,9 +19,6 @@
     "decrypt-backup": "ts-node src/decryptBackup.ts",
     "test:unit": "node --require ts-node/register --test tests/totp.test.ts tests/paymentRules.test.ts tests/paymentService.test.ts tests/emailTemplates.test.ts tests/paging.test.ts",
     "reset-2fa": "ts-node src/resetTwoFactor.ts"
-  },
-  "prisma": {
-    "seed": "ts-node src/seed.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.12.1",

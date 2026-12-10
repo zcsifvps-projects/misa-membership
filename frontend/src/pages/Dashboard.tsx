@@ -83,9 +83,10 @@ const Dashboard = () => {
   // A ref, not state: remembering the newest announcement must not re-create loadAnnouncements, which would
   // re-run the loading effect and fetch the stats and announcements a second time.
   const lastAnnouncementRef = useRef<string | null>(null);
+  // Signatories come from Settings (GET /api/config/certificate); nothing is hard-coded here.
   const [certConfig, setCertConfig] = useState({
-    signatory1Name: 'Austin Kayanda', signatory1Title: 'National Director', signatory1Script: 'Kayanda',
-    signatory2Name: 'Dyson Goma', signatory2Title: 'Chairperson-Membership Committee', signatory2Script: 'Dyson Goma',
+    signatory1Name: '', signatory1Title: '', signatory1Script: '',
+    signatory2Name: '', signatory2Title: '', signatory2Script: '',
   });
   const [stats, setStats] = useState<MemberStats>({
     totalMembers: 0,
@@ -320,8 +321,8 @@ const Dashboard = () => {
             <h2 className="text-2xl font-bold text-gray-900 print:hidden no-print">Official Membership Certificate</h2>
             <MembershipCertificate 
               memberName={`${user.firstName} ${user.lastName}`}
-              membershipCategory={user.membershipCategory || 'Individual'}
-              membershipTier={user.membershipTier || 'Bronze'}
+              membershipCategory={user.membershipCategory || ''}
+              membershipTier={user.membershipTier || ''}
               memberId={user.memberNumber || 'Pending Assignment'}
               validFrom={currentSubscription ? new Date(currentSubscription.startDate).toLocaleDateString() : 'N/A'}
               validTo={currentSubscription ? new Date(currentSubscription.endDate).toLocaleDateString() : 'N/A'}

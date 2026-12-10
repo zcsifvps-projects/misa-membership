@@ -176,11 +176,6 @@ const Login = () => {
                 Create membership
               </Link>
             </div>
-            <div className="text-xs text-gray-500 text-center pt-2 border-t">
-              {/* <p className="font-medium mb-1">Demo Accounts:</p> */}
-              {/* <p>Admin: admin@example.com</p>
-              <p>Member: member@example.com</p> */}
-            </div>
           </CardFooter>
         </form>
       </Card>

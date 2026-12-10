@@ -69,7 +69,6 @@ export const AddMemberDialog = ({ onMemberAdded, trigger }: AddMemberDialogProps
         registrationStatus: 'approved',
         registrationDate: new Date().toISOString(),
         approvalDate: new Date().toISOString(),
-        approvedBy: 'admin-1', // In real app, this would come from auth context
       });
 
       toast({

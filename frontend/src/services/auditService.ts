@@ -169,37 +169,6 @@ class AuditService {
     return this.getAuditLogs({ userId }, limit);
   }
 
-  // Get Statistics
-  async getStatistics(days: number = 30): Promise<{
-    totalLogs: number;
-    logsBySeverity: Record<string, number>;
-    logsByCategory: Record<string, number>;
-    logsByDay: Array<{ date: string; count: number }>;
-  }> {
-    const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-    const endDate = new Date().toISOString();
-    const summary = await this.getActivitySummary(startDate, endDate);
-    
-    // Convert logic to match the expected return type
-    const logsBySeverity: Record<string, number> = {
-      info: 0,
-      warning: 0,
-      error: 0,
-      critical: 0,
-    };
-    
-    // Note: The backend summary doesn't currently provide severity breakdown or logsByDay.
-    // We would need to expand the backend summary or fetch logs and calculate here.
-    // For now, let's just return what we have or placeholder.
-    
-    return {
-      totalLogs: summary.totalActions,
-      logsBySeverity,
-      logsByCategory: summary.actionsByCategory,
-      logsByDay: [], // Would need logs by day from backend
-    };
-  }
-
   // Utility Methods
   getActionCategory(action: AuditAction): AuditCategory {
     if (action.startsWith('user.')) return 'user';
@@ -211,10 +180,6 @@ class AuditService {
     return 'system';
   }
 
-  // Cleanup
-  cleanup(): void {
-    // No-op for backend service
-  }
 }
 
 export const auditService = AuditService.getInstance();

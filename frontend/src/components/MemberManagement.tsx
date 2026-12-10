@@ -114,7 +114,7 @@ export const MemberManagement = ({ initialStatus = 'all', initialMemberId }: Mem
 
   const handleStatusChange = async (memberId: string, newStatus: MembershipStatus, reason: string) => {
     try {
-      await memberService.updateMembershipStatus(memberId, newStatus, reason, 'admin-1', 'admin');
+      await memberService.updateMembershipStatus(memberId, newStatus, reason);
       toast({
         title: 'Status Updated',
         description: `Member status changed to ${newStatus}`,

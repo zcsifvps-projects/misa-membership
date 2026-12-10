@@ -71,7 +71,9 @@ export interface PrimePayCallbackPayload {
 }
 
 const PRIMEPAY_COLLECTION_BASE = process.env.PRIMEPAY_COLLECTION_BASE_URL || 'https://api.primenetpay.com:9001';
-const PRIMEPAY_CARD_BASE = process.env.PRIMEPAY_CARD_BASE_URL || 'http://api.testcardrest.primenetpay.com';
+// No built-in card URL: the only one PrimePay published is their plain-http TEST server, which must never be used
+// by accident. Card payments are off unless ENABLE_CARD_PAYMENTS=true, and then PRIMEPAY_CARD_BASE_URL is required.
+const PRIMEPAY_CARD_BASE = (process.env.PRIMEPAY_CARD_BASE_URL || '').replace(/\/+$/, '');
 
 function buildAuthHeader(apiKey: string): Record<string, string> {
   return {
@@ -162,6 +164,7 @@ export const initiateCardPayment = async (
   payload: PrimePayCardRequest,
   apiKey: string
 ): Promise<PrimePayCardResponse> => {
+  if (!PRIMEPAY_CARD_BASE) throw new Error('Card payments are not configured (PRIMEPAY_CARD_BASE_URL is not set).');
   const url = `${PRIMEPAY_CARD_BASE}/payments/charge-request`;
 
   const response = await fetch(url, {

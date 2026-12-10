@@ -213,7 +213,6 @@ const Dashboard = () => {
         stats={stats}
         statsReady={statsReady}
         announcements={announcements}
-        certificate={certificate}
         setActiveTab={goTab}
       />
     );

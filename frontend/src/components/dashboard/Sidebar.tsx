@@ -44,6 +44,22 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
     </Button>
   );
 
+  const profileLink = (
+    <button
+      type="button"
+      aria-label={`View profile, ${fullName}`}
+      aria-current={activeTab === 'profile' ? 'page' : undefined}
+      onClick={() => handleNav('profile')}
+      className={`sb-profile flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md p-1.5 text-left transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${activeTab === 'profile' ? 'bg-slate-100' : ''}`}
+    >
+      <span className="shrink-0"><PersonAvatar firstName={user.firstName} lastName={user.lastName} src={user.avatar} /></span>
+      <span className="sb-user-text min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-semibold leading-5 text-misa-ink">{fullName}</span>
+        {roleLabel(user.role) && <span className="block truncate text-xs text-misa-muted">{roleLabel(user.role)}</span>}
+      </span>
+    </button>
+  );
+
   const groupFor: Record<string, string> = {
     members: 'members', approvals: 'members',
     backup: 'system', audit: 'system',
@@ -74,10 +90,10 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
 
   return (
     <div className={`${collapsed ? 'sb-collapsed lg:w-[4.5rem]' : 'lg:w-64'} fixed inset-y-0 left-0 z-30 w-64 bg-white border-r border-gray-200 flex flex-col transition-transform duration-300 ease-drawer ${isOpen ? "translate-x-0" : "-translate-x-full"} lg:relative lg:inset-y-auto lg:left-auto lg:z-auto lg:translate-x-0 lg:flex lg:shrink-0 lg:transition-[width] lg:duration-200`}>
-      <div className="sb-head p-6 border-b border-gray-200 relative">
-        <button className="absolute top-3 right-3 lg:hidden text-gray-400 hover:text-gray-600" onClick={onClose}><X className="h-5 w-5" /></button>
+      <div className="sb-head relative border-b border-gray-200 px-4 py-4">
+        <button className="absolute top-3 right-3 lg:hidden text-gray-400 hover:text-gray-600" onClick={onClose} aria-label="Close menu"><X className="h-5 w-5" /></button>
         <div className="flex flex-col items-center justify-center gap-2">
-          <img src="/misa-logo.png" alt="MISA Zambia Logo" className="sb-logo w-16 h-16 object-contain" />
+          <img src="/misa-logo-trim.png" alt="MISA Zambia Logo" width={297} height={112} className="sb-logo h-auto w-[10.5rem] max-w-full object-contain" />
           <div className="sb-brand-text text-center">
             <h1 className="text-xl font-bold text-gray-900 leading-tight">MISA Zambia</h1>
             <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Management System</p>
@@ -142,13 +158,11 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, canAccessMemberFeatu
           {collapsed ? <PanelLeftOpen className="mr-3 h-4 w-4 shrink-0" /> : <PanelLeftClose className="mr-3 h-4 w-4 shrink-0" />}<span className="truncate sb-label">Collapse menu</span>
         </Button>
         <div className="sb-user flex items-center gap-2">
-          <div className="shrink-0" title={fullName}>
-            <PersonAvatar firstName={user.firstName} lastName={user.lastName} src={user.avatar} />
-          </div>
-          <div className="sb-user-text min-w-0 flex-1">
-            <p className="truncate text-[13px] font-semibold leading-5 text-misa-ink" title={fullName}>{fullName}</p>
-            {roleLabel(user.role) && <p className="truncate text-xs text-misa-muted">{roleLabel(user.role)}</p>}
-          </div>
+          {/* One link to Settings > My Profile: avatar, name and role together. Logout stays a separate button. */}
+          <Tooltip>
+            <TooltipTrigger asChild>{profileLink}</TooltipTrigger>
+            <TooltipContent side={collapsed ? 'right' : 'top'}>View profile</TooltipContent>
+          </Tooltip>
           {collapsed ? (
             <Tooltip>
               <TooltipTrigger asChild>{logoutButton}</TooltipTrigger>

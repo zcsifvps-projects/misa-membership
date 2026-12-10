@@ -2,14 +2,14 @@ import { ReactNode, useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
-import { Users, UserCheck, Coins, Clock, Phone, Building, MapPin, Award, Megaphone } from 'lucide-react';
+import { Users, UserCheck, Coins, Clock, Award, Megaphone } from 'lucide-react';
 import { memberService } from '@/services/memberService';
 import { User, MemberStats, Announcement } from '@/types';
 import { cn } from '@/lib/utils';
 import { DashboardGreeting } from './DashboardGreeting';
 import { KpiCard } from './KpiCard';
 import { AwaitingReviewCard } from './AwaitingReviewCard';
-import { MemberIdentity, MemberStatus, PersonAvatar, membershipMeta } from '@/components/members/MemberParts';
+import { MemberIdentity, MemberStatus, membershipMeta } from '@/components/members/MemberParts';
 
 interface OverviewTabProps {
   user: User;
@@ -18,7 +18,6 @@ interface OverviewTabProps {
   stats: MemberStats;
   statsReady?: boolean;
   announcements: Announcement[];
-  certificate: unknown;
   setActiveTab: (tab: string) => void;
 }
 
@@ -51,7 +50,6 @@ export const OverviewTab = ({
   stats,
   statsReady = true,
   announcements,
-  certificate,
   setActiveTab,
 }: OverviewTabProps) => {
   const isDraftMember = !user.registrationStatus || user.registrationStatus === 'draft';
@@ -302,56 +300,7 @@ export const OverviewTab = ({
             </Card>
           </div>
 
-          <div className={cn('grid grid-cols-1 lg:grid-cols-3', gridGap)}>
-            <Card className="min-w-0 border-misa-line bg-white">
-              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-                <CardTitle className={sectionTitle}>Your Profile</CardTitle>
-                <Button variant="ghost" size="sm" className="text-misa-blue" onClick={() => setActiveTab('profile')}>Edit</Button>
-              </CardHeader>
-              <CardContent>
-                <div className="mb-5 flex items-start gap-3">
-                  <PersonAvatar firstName={user.firstName} lastName={user.lastName} src={user.avatar} className="h-14 w-14" />
-                  <div className="min-w-0">
-                    <h3 className="break-words text-lg font-semibold leading-6 text-misa-ink [overflow-wrap:anywhere]">{user.firstName} {user.lastName}</h3>
-                    <p className="break-words text-sm text-misa-muted [overflow-wrap:anywhere]">{user.email}</p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-misa-muted">
-                      <MemberStatus member={user} />
-                      {membershipMeta(user) && <><span aria-hidden="true">·</span><span>{membershipMeta(user)}</span></>}
-                    </div>
-                  </div>
-                </div>
-                <div className="space-y-3">
-                  {user.phone && (
-                    <div className="flex items-center gap-3 text-sm">
-                      <Phone aria-hidden="true" className="h-4 w-4 shrink-0 text-misa-muted" />
-                      <span className="min-w-0 break-words text-misa-ink">{user.phone}</span>
-                    </div>
-                  )}
-                  {user.organization && (
-                    <div className="flex items-center gap-3 text-sm">
-                      <Building aria-hidden="true" className="h-4 w-4 shrink-0 text-misa-muted" />
-                      <span className="line-clamp-1 text-misa-ink">{user.organization}</span>
-                    </div>
-                  )}
-                  {user.city && user.country && (
-                    <div className="flex items-center gap-3 text-sm">
-                      <MapPin aria-hidden="true" className="h-4 w-4 shrink-0 text-misa-muted" />
-                      <span className="text-misa-ink">{user.city}, {user.country}</span>
-                    </div>
-                  )}
-                </div>
-                {certificate && canAccessMemberFeatures && (
-                  <div className="mt-5 border-t border-misa-line pt-5">
-                    <Button className="w-full font-semibold" onClick={() => setActiveTab('certificate')}>
-                      <Award className="mr-2 h-4 w-4" />
-                      View &amp; Print Certificate
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-            <div className="min-w-0 lg:col-span-2">{announcementsCard}</div>
-          </div>
+          {announcementsCard}
         </>
       )}
     </div>

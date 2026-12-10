@@ -149,8 +149,9 @@ section[id] { scroll-margin-top: 6rem; }
   .sb-collapsed .sb-chevron,
   .sb-collapsed .sb-child,
   .sb-collapsed .sb-brand-text { display: none; }
-  .sb-collapsed .sb-head { padding: 0.75rem 0.5rem; }
-  .sb-collapsed .sb-logo { width: 2.5rem; height: 2.5rem; }
+  .sb-collapsed .sb-head { padding: 0.75rem 0.25rem; }
+  /* rail is 4.5rem (72px); 4rem logo = about 89% of it */
+  .sb-collapsed .sb-logo { width: 4rem; height: auto; }
   .sb-collapsed nav { padding: 0.5rem; }
   .sb-collapsed nav button,
   .sb-collapsed .sb-foot button { justify-content: center; padding-left: 0; padding-right: 0; }
@@ -188,6 +189,7 @@ section[id] { scroll-margin-top: 6rem; }
   .sb-collapsed .sb-user-text,
   .sb-collapsed .sb-logout-label { display: none; }
   .sb-collapsed .sb-user .sb-logout { padding-left: 0; padding-right: 0; width: 2.5rem; }
+  .sb-collapsed .sb-user .sb-profile { flex: none; width: auto; padding: 0.25rem; border-radius: 9999px; }
 }
 
 /* Content that replaces a loading skeleton eases in: short, ease-out, staggered by the caller (max 40ms apart).

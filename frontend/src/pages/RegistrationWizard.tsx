@@ -15,11 +15,12 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import {
   Check, CheckCircle, FileText, GraduationCap, Building2, User as UserIcon,
-  Eye, EyeOff, Loader2, Trash2, Upload,
+  Eye, EyeOff, Info, Loader2, Trash2, Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatPhoneInput, formatNrcInput, isValidPhone, isValidNrc, normalizePhone } from '@/utils/inputFormat';
 import { DocumentPreviewDialog } from '@/components/DocumentPreviewDialog';
+import { cn } from '@/lib/utils';
 
 // ───────────────────────────────────────────────────────────────────────────────
 // Registration wizard (replaces the old single-page Register form)
@@ -134,9 +135,43 @@ const Req = () => <span className="text-red-500"> *</span>;
 const Field = ({
   label, required, children, className = '',
 }: { label: string; required?: boolean; children: React.ReactNode; className?: string }) => (
-  <div className={`space-y-2 ${className}`}>
+  <div className={`space-y-1.5 ${className}`}>
     <Label>{label}{required && <Req />}</Label>
     {children}
+  </div>
+);
+
+/** One card of step 2: compact header, two columns of fields from the sm breakpoint up. */
+const Section = ({ title, description, className, children }: { title: string; description?: string; className?: string; children: React.ReactNode }) => (
+  <Card className={cn('border-misa-line bg-white shadow-sm', className)}>
+    <CardHeader className="space-y-0.5 px-5 pb-3 pt-4">
+      <CardTitle className="text-base font-semibold text-misa-ink">{title}</CardTitle>
+      {description && <CardDescription className="text-sm text-misa-muted">{description}</CardDescription>}
+    </CardHeader>
+    <CardContent className="grid gap-x-4 gap-y-3 px-5 pb-5 pt-0 sm:grid-cols-2">{children}</CardContent>
+  </Card>
+);
+
+const PasswordInput = ({ value, onChange, visible, onToggle, placeholder }: {
+  value: string; onChange: (v: string) => void; visible: boolean; onToggle: () => void; placeholder?: string;
+}) => (
+  <div className="relative">
+    <Input
+      type={visible ? 'text' : 'password'}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="pr-10"
+      autoComplete="new-password"
+    />
+    <button
+      type="button"
+      onClick={onToggle}
+      className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-misa-muted hover:text-misa-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-misa-blue"
+      aria-label={visible ? 'Hide password' : 'Show password'}
+    >
+      {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+    </button>
   </div>
 );
 
@@ -146,6 +181,61 @@ const STEPS = [
   { n: 3, label: 'Documents & submit' },
 ];
 
+
+/** Progress: completed = green tick, current = navy, upcoming = grey. Horizontal on phones and in the step 2 header, vertical in the desktop side panel. */
+const Stepper = ({ step, orientation, className = '' }: { step: number; orientation: 'horizontal' | 'vertical'; className?: string }) => {
+  const circle = (n: number) => {
+    const done = step > n;
+    const current = step === n;
+    return (
+      <span
+        className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold', done ? 'bg-misa-success text-white' : current ? 'bg-misa-navy text-white' : 'border border-misa-line bg-white text-misa-muted')}
+        aria-hidden="true"
+      >
+        {done ? <Check className="h-4 w-4" /> : n}
+      </span>
+    );
+  };
+  const state = (n: number) => (step > n ? 'completed' : step === n ? 'current step' : 'upcoming');
+
+  if (orientation === 'vertical') {
+    return (
+      <ol className={cn('flex-col items-start text-left', className)} aria-label="Progress">
+        {STEPS.map((s, i) => (
+          <li key={s.n} aria-current={step === s.n ? 'step' : undefined} className="flex flex-col">
+            <div className="flex items-center gap-3">
+              {circle(s.n)}
+              <span className={cn('text-sm sm:text-base', step === s.n ? 'font-semibold text-misa-ink' : step > s.n ? 'font-medium text-misa-success' : 'text-misa-muted')}>
+                {s.label}<span className="sr-only"> ({state(s.n)})</span>
+              </span>
+            </div>
+            {i < STEPS.length - 1 && <span aria-hidden="true" className={cn('my-1 ml-[15px] h-5 w-0.5', step > s.n ? 'bg-misa-success' : 'bg-misa-line')} />}
+          </li>
+        ))}
+      </ol>
+    );
+  }
+
+  return (
+    <div className={className}>
+      <ol className="flex items-center justify-center gap-2 sm:gap-3" aria-label="Progress">
+        {STEPS.map((s, i) => (
+          <li key={s.n} aria-current={step === s.n ? 'step' : undefined} className="flex items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-2">
+              {circle(s.n)}
+              <span className={cn('hidden whitespace-nowrap text-sm sm:inline', step === s.n ? 'font-semibold text-misa-ink' : step > s.n ? 'font-medium text-misa-success' : 'text-misa-muted')}>
+                {s.label}<span className="sr-only"> ({state(s.n)})</span>
+              </span>
+            </div>
+            {i < STEPS.length - 1 && <span aria-hidden="true" className={cn('h-0.5 w-6 sm:w-10', step > s.n ? 'bg-misa-success' : 'bg-misa-line')} />}
+          </li>
+        ))}
+      </ol>
+      <p className="mt-1.5 text-center text-xs text-misa-muted sm:hidden">Step {step} of {STEPS.length}: {STEPS[step - 1].label}</p>
+    </div>
+  );
+};
+
 const RegistrationWizard = () => {
   usePageMeta({
     title: 'Apply for MISA Zambia membership | Register online',
@@ -154,6 +244,12 @@ const RegistrationWizard = () => {
   });
   const { user, register, refreshUser, isLoading: authLoading } = useAuth();
   const navigate = useNavigate();
+
+  // Same navy-and-neutral colour tokens as the dashboard (on <html>, so select menus and dialogs match too).
+  useEffect(() => {
+    document.documentElement.classList.add('dashboard-theme');
+    return () => document.documentElement.classList.remove('dashboard-theme');
+  }, []);
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
@@ -563,31 +659,28 @@ const RegistrationWizard = () => {
     { value: 'student', title: 'Student', blurb: 'Journalism / media studies students', icon: <GraduationCap className="h-5 w-5" /> },
     { value: 'institutional', title: 'Organisation', blurb: 'Media houses and institutions', icon: <Building2 className="h-5 w-5" /> },
   ];
+  const chosenCategory = categoryChoices.find((c) => c.value === acct.category) || categoryChoices[0];
 
-  const stepper = (
-    <ol className="flex items-center justify-center gap-2 sm:gap-4 mb-6" aria-label="Progress">
-      {STEPS.map((s, i) => {
-        const done = step > s.n;
-        const current = step === s.n;
-        return (
-          <li key={s.n} className="flex items-center gap-2 sm:gap-4">
-            <div className="flex items-center gap-2">
-              <span className={`flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold ${done ? 'bg-green-600 text-white' : current ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                {done ? <Check className="h-4 w-4" /> : s.n}
-              </span>
-              <span className={`hidden sm:inline text-sm ${current ? 'font-semibold text-gray-900' : 'text-gray-500'}`}>{s.label}</span>
-            </div>
-            {i < STEPS.length - 1 && <span className="h-px w-6 sm:w-12 bg-slate-300" />}
-          </li>
-        );
-      })}
-    </ol>
+  const requiresInfoAlert = user && status === 'requires_info' ? (
+    <Alert className="border-misa-pending/40 bg-misa-pending-tint px-4 py-3">
+      <AlertDescription className="text-misa-pending-text">
+        <p className="font-semibold">MISA has asked for more information</p>
+        {infoNotes && <p className="mt-1 border-l-2 border-misa-pending pl-3 italic">&ldquo;{infoNotes}&rdquo;</p>}
+        <p className="mt-1 text-sm">Please update your details and documents below, then submit again.</p>
+      </AlertDescription>
+    </Alert>
+  ) : null;
+
+  const logo = (cls: string) => (
+    <Link to="/" className="inline-block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-misa-blue focus-visible:ring-offset-2">
+      <img src="/misa-logo-trim.png" alt="MISA Zambia" width={297} height={112} className={cls} />
+    </Link>
   );
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50">
-        <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+      <div className="flex min-h-dvh items-center justify-center bg-misa-page">
+        <Loader2 className="h-8 w-8 animate-spin text-misa-navy" />
       </div>
     );
   }
@@ -595,361 +688,376 @@ const RegistrationWizard = () => {
   // signed in but not allowed here: the effect above is already redirecting
   if (user && !isEditableMember) return null;
 
+  // Steps 1 and 3 share one two-column frame (branding and progress on one side, the form on the other).
+  // On a phone the branding stacks above the form. Step 2 is wider, so it gets a slim header instead.
+  const splitFrame = (branding: React.ReactNode, form: React.ReactNode, brandingOnLeft: boolean) => (
+    <div className={`mx-auto w-full max-w-6xl px-4 sm:px-6 lg:grid lg:min-h-dvh lg:items-center lg:gap-x-12 lg:px-8 ${brandingOnLeft ? 'lg:grid-cols-[9fr_11fr]' : 'lg:grid-cols-[11fr_9fr]'}`}>
+      <aside className={`flex flex-col items-center pb-3 pt-5 text-center lg:sticky lg:top-0 lg:h-dvh lg:justify-center lg:self-start lg:py-8 ${brandingOnLeft ? 'lg:order-1' : 'lg:order-2'}`}>
+        {branding}
+      </aside>
+      <main className={`pb-8 lg:flex lg:flex-col lg:justify-center lg:py-8 ${brandingOnLeft ? 'lg:order-2' : 'lg:order-1'}`}>
+        {form}
+      </main>
+    </div>
+  );
+
+  const branding = (
+    <>
+      {logo('h-12 w-auto sm:h-14 lg:h-auto lg:w-64 xl:w-72')}
+      <h1 className="mt-3 text-xl font-bold leading-tight text-misa-ink sm:text-2xl lg:mt-6 lg:text-3xl">Become a MISA Zambia member</h1>
+      <p className="mt-1 max-w-sm text-sm text-misa-muted lg:mt-2 lg:text-base">It takes about ten minutes. Your progress is saved as you go.</p>
+      <div className="mt-4 lg:mt-8">
+        <Stepper step={step} orientation="horizontal" className="lg:hidden" />
+        <Stepper step={step} orientation="vertical" className="hidden lg:flex" />
+      </div>
+    </>
+  );
+
+  const navyButton = 'bg-misa-navy text-white hover:bg-misa-navy/90';
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 py-8 px-4">
-      <div className={`mx-auto w-full ${step === 2 ? 'max-w-6xl' : 'max-w-3xl'}`}>
-        <div className="text-center mb-6">
-          <Link to="/"><img src="/misa-logo.png" alt="MISA Zambia" className="mx-auto h-16 w-auto object-contain" /></Link>
-          <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-gray-900">Become a MISA Zambia member</h1>
-          <p className="mt-1 text-gray-600">It takes about ten minutes. Your progress is saved as you go.</p>
-        </div>
+    <div className="min-h-dvh bg-misa-page text-misa-ink">
+      {/* ───────── Step 1 ───────── */}
+      {step === 1 && splitFrame(branding, (
+        <Card className="mx-auto w-full max-w-xl border-misa-line bg-white shadow-sm">
+          <CardHeader className="space-y-1 px-5 pb-3 pt-5 sm:px-6">
+            <CardTitle className="text-xl text-misa-ink">Create your account</CardTitle>
+            <CardDescription className="text-misa-muted">Choose the membership type that fits you, then set up your sign-in.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 px-5 pb-5 sm:px-6 sm:pb-6">
+            {step1Error && (
+              <Alert variant="destructive" className="py-3"><AlertDescription>{step1Error}</AlertDescription></Alert>
+            )}
 
-        {stepper}
-
-        {user && status === 'requires_info' && (
-          <Alert className="mb-4 border-amber-300 bg-amber-50">
-            <AlertDescription className="text-amber-900">
-              <p className="font-semibold">MISA has asked for more information</p>
-              {infoNotes && <p className="mt-1 italic border-l-2 border-amber-400 pl-3">&ldquo;{infoNotes}&rdquo;</p>}
-              <p className="mt-1 text-sm">Please update your details and documents below, then submit again.</p>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* ───────── Step 1 ───────── */}
-        {step === 1 && (
-          <Card className="shadow-xl">
-            <CardHeader>
-              <CardTitle>Create your account</CardTitle>
-              <CardDescription>Choose the membership type that fits you, then set up your sign-in.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              {step1Error && (
-                <Alert variant="destructive"><AlertDescription>{step1Error}</AlertDescription></Alert>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-3">
-                {categoryChoices.map((c) => (
-                  <button
-                    key={c.value}
-                    type="button"
-                    onClick={() => setAcct((a) => ({ ...a, category: c.value }))}
-                    className={`rounded-lg border p-3 text-left transition-all ${acct.category === c.value ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600' : 'border-slate-200 bg-white hover:border-blue-300'}`}
-                  >
-                    <span className={`flex items-center gap-2 font-semibold ${acct.category === c.value ? 'text-blue-700' : 'text-gray-900'}`}>
-                      {c.icon}{c.title}
-                    </span>
-                    <span className="mt-1 block text-xs text-gray-600">{c.blurb}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label={acct.category === 'institutional' ? 'Contact person: first name' : 'First name'} required>
-                  <Input value={acct.firstName} onChange={(e) => setAcct((a) => ({ ...a, firstName: e.target.value }))} autoComplete="given-name" />
-                </Field>
-                <Field label={acct.category === 'institutional' ? 'Contact person: last name' : 'Last name'} required>
-                  <Input value={acct.lastName} onChange={(e) => setAcct((a) => ({ ...a, lastName: e.target.value }))} autoComplete="family-name" />
-                </Field>
-                <Field label="Email address" required className="sm:col-span-2">
-                  <Input type="email" value={acct.email} onChange={(e) => setAcct((a) => ({ ...a, email: e.target.value }))} autoComplete="email" />
-                </Field>
-                <Field label="Password" required>
-                  <div className="relative">
-                    <Input
-                      type={showPw ? 'text' : 'password'}
-                      value={acct.password}
-                      onChange={(e) => setAcct((a) => ({ ...a, password: e.target.value }))}
-                      placeholder="At least 8 characters"
-                      className="pr-10"
-                      autoComplete="new-password"
-                    />
-                    <button type="button" onClick={() => setShowPw((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600" aria-label={showPw ? 'Hide password' : 'Show password'}>
-                      {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            <div>
+              <div className="grid grid-cols-3 gap-2 sm:gap-3" role="group" aria-label="Membership type">
+                {categoryChoices.map((c) => {
+                  const selected = acct.category === c.value;
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setAcct((a) => ({ ...a, category: c.value }))}
+                      className={`rounded-lg border px-2 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-misa-blue focus-visible:ring-offset-2 sm:px-3 sm:text-left ${selected ? 'border-misa-navy bg-misa-info-tint/50 ring-1 ring-misa-navy' : 'border-misa-line bg-white hover:border-misa-blue/50'}`}
+                    >
+                      <span className={`flex flex-col items-center gap-1 text-sm font-semibold sm:flex-row sm:gap-2 ${selected ? 'text-misa-navy' : 'text-misa-ink'}`}>
+                        {c.icon}{c.title}
+                      </span>
+                      <span className="mt-1 hidden text-xs leading-snug text-misa-muted sm:block">{c.blurb}</span>
                     </button>
-                  </div>
-                </Field>
-                <Field label="Confirm password" required>
-                  <Input
-                    type={showPw ? 'text' : 'password'}
-                    value={acct.confirmPassword}
-                    onChange={(e) => setAcct((a) => ({ ...a, confirmPassword: e.target.value }))}
-                    autoComplete="new-password"
-                  />
-                </Field>
+                  );
+                })}
               </div>
+              <p className="mt-2 text-xs text-misa-muted sm:hidden">{chosenCategory.blurb}</p>
+            </div>
 
-              <Button onClick={handleCreateAccount} disabled={creating} className="w-full h-11 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white">
+            <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+              <Field label={acct.category === 'institutional' ? 'Contact person: first name' : 'First name'} required>
+                <Input value={acct.firstName} onChange={(e) => setAcct((a) => ({ ...a, firstName: e.target.value }))} autoComplete="given-name" />
+              </Field>
+              <Field label={acct.category === 'institutional' ? 'Contact person: last name' : 'Last name'} required>
+                <Input value={acct.lastName} onChange={(e) => setAcct((a) => ({ ...a, lastName: e.target.value }))} autoComplete="family-name" />
+              </Field>
+              <Field label="Email address" required className="sm:col-span-2">
+                <Input type="email" value={acct.email} onChange={(e) => setAcct((a) => ({ ...a, email: e.target.value }))} autoComplete="email" />
+              </Field>
+              <Field label="Password" required>
+                <PasswordInput
+                  value={acct.password}
+                  onChange={(v) => setAcct((a) => ({ ...a, password: v }))}
+                  visible={showPw}
+                  onToggle={() => setShowPw((v) => !v)}
+                  placeholder="At least 8 characters"
+                />
+              </Field>
+              <Field label="Confirm password" required>
+                <PasswordInput
+                  value={acct.confirmPassword}
+                  onChange={(v) => setAcct((a) => ({ ...a, confirmPassword: v }))}
+                  visible={showPw}
+                  onToggle={() => setShowPw((v) => !v)}
+                />
+              </Field>
+            </div>
+
+            <div className="space-y-2.5">
+              <Button onClick={handleCreateAccount} disabled={creating} className={`h-11 w-full ${navyButton}`}>
                 {creating ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Creating account...</> : 'Continue'}
               </Button>
-              <p className="text-center text-xs text-gray-500">By continuing you agree to the <a href="/terms/" target="_blank" rel="noopener" className="underline">Terms of Use</a> and confirm you have read the <a href="/privacy/" target="_blank" rel="noopener" className="underline">Privacy Policy</a>.</p>
-              <p className="text-center text-sm text-gray-600">
-                Already have an account? <Link to="/login" className="font-medium text-blue-600 hover:text-blue-700">Sign in</Link>
+              <p className="text-center text-xs text-misa-muted">By continuing you agree to the <a href="/terms/" target="_blank" rel="noopener" className="underline">Terms of Use</a> and confirm you have read the <a href="/privacy/" target="_blank" rel="noopener" className="underline">Privacy Policy</a>.</p>
+              <p className="text-center text-sm text-misa-muted">
+                Already have an account? <Link to="/login" className="font-medium text-misa-blue hover:underline">Sign in</Link>
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      ), true)}
+
+      {/* ───────── Step 2 ───────── */}
+      {step === 2 && user && (
+        <div className="mx-auto w-full max-w-6xl px-4 pb-8 pt-4 sm:px-6 lg:px-8 lg:pt-6">
+          <header className="mb-4 flex flex-col items-center gap-3 text-center lg:flex-row lg:justify-between lg:gap-8 lg:text-left">
+            <div className="flex flex-col items-center gap-2 lg:flex-row lg:gap-5">
+              {logo('h-12 w-auto lg:h-14')}
+              <div>
+                <h1 className="text-xl font-bold leading-tight text-misa-ink sm:text-2xl">Become a MISA Zambia member</h1>
+                <p className="mt-0.5 text-sm text-misa-muted">It takes about ten minutes. Your progress is saved as you go.</p>
+              </div>
+            </div>
+            <Stepper step={step} orientation="horizontal" />
+          </header>
+
+          {!hydrated ? (
+            <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-misa-navy" /></div>
+          ) : (
+            <div className="space-y-4">
+              {requiresInfoAlert}
+              <p className="flex items-center gap-2 rounded-md border border-misa-line bg-white px-3 py-2 text-xs text-misa-muted sm:text-sm">
+                <Info className="h-4 w-4 shrink-0 text-misa-blue" aria-hidden="true" />
+                <span>Fields marked <span className="font-bold text-red-500">*</span> are required. Details are saved on this device as you type.</span>
+              </p>
+
+              {!isOrg ? (
+                // Phone: Personal, Institution/Employment, Supervisor, Emergency (the order props). Desktop: two columns,
+                // Personal + Emergency on the left, Institution/Employment + Supervisor on the right, each column as tall as its own cards.
+                <div className="flex flex-col gap-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5">
+                  <div className="contents lg:flex lg:flex-col lg:gap-4">
+                    <Section title="Personal Details" className="order-1">
+                      <Field label="Phone number" required>
+                        <Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} />
+                      </Field>
+                      <Field label="Gender" required>
+                        <Select value={kyc.gender} onValueChange={setPick('gender')}>
+                          <SelectTrigger><SelectValue placeholder="Select gender" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="male">Male</SelectItem>
+                            <SelectItem value="female">Female</SelectItem>
+                            <SelectItem value="other">Other / Prefer not to say</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                      <Field label="NRC number" required>
+                        <Input inputMode="numeric" placeholder="e.g. 123456/78/1" value={kyc.nrcNumber} onChange={(e) => { const deleting = e.target.value.length < kyc.nrcNumber.length; setKyc((p) => ({ ...p, nrcNumber: formatNrcInput(e.target.value, deleting) })); }} />
+                      </Field>
+                      <Field label="Date of birth" required>
+                        <Input type="date" value={kyc.dateOfBirth} onChange={setText('dateOfBirth')} />
+                      </Field>
+                      {provinceDistrict('District (where you are based)')}
+                      {!isStudent && (
+                        <Field label="Employment status" required>
+                          <Select value={kyc.employmentStatus} onValueChange={setPick('employmentStatus')}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="employed">Employed</SelectItem>
+                              <SelectItem value="freelance">Freelance</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+                      <Field label="Professional qualifications">
+                        <Input placeholder="e.g. Bachelor of Journalism" value={kyc.professionalQualifications} onChange={setText('professionalQualifications')} />
+                      </Field>
+                      <Field label="Areas of specialization">
+                        <Input placeholder="e.g. Broadcast, Print, Online" value={kyc.areasOfSpecialization} onChange={setText('areasOfSpecialization')} />
+                      </Field>
+                    </Section>
+
+                    <Section title="Emergency Contact" description="Someone we can contact in case of an emergency." className="order-4">
+                      <Field label="Emergency contact name"><Input autoComplete="off" value={kyc.emergencyContactName} onChange={setText('emergencyContactName')} /></Field>
+                      <Field label="Emergency contact phone number"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.emergencyContactPhone} onChange={(e) => setKyc((p) => ({ ...p, emergencyContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
+                    </Section>
+                  </div>
+
+                  <div className="contents lg:flex lg:flex-col lg:gap-4">
+                    <Section title={isStudent ? 'Your Institution' : 'Employment Details'} className="order-2">
+                      <Field label={isStudent ? 'School / institution name' : 'Current employer'} required>
+                        <Input placeholder={isStudent ? 'e.g. University of Zambia' : 'Media house / organisation name'} value={kyc.currentEmployer} onChange={setText('currentEmployer')} />
+                      </Field>
+                      <Field label={isStudent ? 'Course / programme of study' : 'Job title'} required>
+                        <Input placeholder={isStudent ? 'e.g. BA Mass Communication' : 'e.g. Senior Reporter'} value={kyc.jobTitle} onChange={setText('jobTitle')} />
+                      </Field>
+                      {isStudent && (
+                        <Field label="Expected graduation date" required>
+                          <Input type="date" value={kyc.expectedGraduation} onChange={setText('expectedGraduation')} />
+                        </Field>
+                      )}
+                      <Field label={isStudent ? 'Institution address' : 'Employer address'}>
+                        <Input value={kyc.employerAddress} onChange={setText('employerAddress')} />
+                      </Field>
+                      {!isStudent && (
+                        <Field label="Duty station">
+                          <Input placeholder="City / town where you work" value={kyc.dutyStation} onChange={setText('dutyStation')} />
+                        </Field>
+                      )}
+                    </Section>
+
+                    <Section
+                      title={isStudent ? 'Academic Supervisor' : 'Supervisor'}
+                      description={isStudent ? 'A lecturer or head of department who can vouch for you.' : 'Someone at your workplace who can confirm your details.'}
+                      className="order-3"
+                    >
+                      <Field label="Full name" required><Input value={kyc.supervisorName} onChange={setText('supervisorName')} /></Field>
+                      <Field label="Position" required><Input value={kyc.supervisorPosition} onChange={setText('supervisorPosition')} /></Field>
+                      <Field label="Phone" required><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.supervisorPhone} onChange={(e) => setKyc((p) => ({ ...p, supervisorPhone: formatPhoneInput(e.target.value) }))} /></Field>
+                      <Field label="Email" required><Input type="email" value={kyc.supervisorEmail} onChange={setText('supervisorEmail')} /></Field>
+                    </Section>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5">
+                  <Section title="Organisation Details">
+                    <Field label="Organisation name" required><Input value={kyc.organization} onChange={setText('organization')} /></Field>
+                    <Field label="Date established"><Input type="date" value={kyc.dateOfEstablishment} onChange={setText('dateOfEstablishment')} /></Field>
+                    <Field label="Organisation type" required>
+                      <Select value={kyc.organizationType} onValueChange={setPick('organizationType')}>
+                        <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="newspaper">Newspaper</SelectItem>
+                          <SelectItem value="radio">Radio Station</SelectItem>
+                          <SelectItem value="television">Television Station</SelectItem>
+                          <SelectItem value="online">Online / Digital Media</SelectItem>
+                          <SelectItem value="magazine">Magazine</SelectItem>
+                          <SelectItem value="news_agency">News Agency</SelectItem>
+                          <SelectItem value="other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Ownership" required>
+                      <Select value={kyc.ownership} onValueChange={setPick('ownership')}>
+                        <SelectTrigger><SelectValue placeholder="Select ownership" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="private">Private</SelectItem>
+                          <SelectItem value="community">Community</SelectItem>
+                          <SelectItem value="church">Church / Religious</SelectItem>
+                          <SelectItem value="ngo">NGO</SelectItem>
+                          <SelectItem value="other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Location (city / town)" required><Input value={kyc.location} onChange={setText('location')} /></Field>
+                    {provinceDistrict('District')}
+                    <Field label="Area of coverage"><Input placeholder="e.g. Copperbelt, National" value={kyc.areaOfCoverage} onChange={setText('areaOfCoverage')} /></Field>
+                    <Field label="Languages used"><Input placeholder="e.g. English, Bemba, Nyanja" value={kyc.languagesUsed} onChange={setText('languagesUsed')} /></Field>
+                    <Field label="Media platform type"><Input placeholder="e.g. FM Radio, Online News" value={kyc.mediaPlatformType} onChange={setText('mediaPlatformType')} /></Field>
+                    <Field label="Number of staff"><Input type="number" min="1" value={kyc.numberOfStaff} onChange={setText('numberOfStaff')} /></Field>
+                    <Field label="Registration number"><Input value={kyc.registrationNumber} onChange={setText('registrationNumber')} /></Field>
+                    <Field label="Website"><Input type="url" placeholder="https://" value={kyc.website} onChange={setText('website')} /></Field>
+                    <Field label="Postal address" required className="sm:col-span-2">
+                      <Textarea rows={2} value={kyc.postalAddress} onChange={setText('postalAddress')} />
+                    </Field>
+                  </Section>
+
+                  <Section title="Contact Information">
+                    <Field label="Contact person" required><Input value={kyc.contactPerson} onChange={setText('contactPerson')} /></Field>
+                    <Field label="Contact person position" required><Input value={kyc.contactPersonPosition} onChange={setText('contactPersonPosition')} /></Field>
+                    <Field label="Phone" required><Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} /></Field>
+                    <Field label="Landline"><Input type="tel" value={kyc.landline} onChange={setText('landline')} /></Field>
+                    <Field label="Secondary contact name"><Input value={kyc.secondaryContactName} onChange={setText('secondaryContactName')} /></Field>
+                    <Field label="Secondary contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.secondaryContactPhone} onChange={(e) => setKyc((p) => ({ ...p, secondaryContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
+                    <Field label="Secondary contact email" className="sm:col-span-2"><Input type="email" value={kyc.secondaryContactEmail} onChange={setText('secondaryContactEmail')} /></Field>
+                  </Section>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <Button onClick={handleToStep3} className={`h-11 w-full px-8 sm:w-auto ${navyButton}`}>
+                  Continue to Documents
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ───────── Step 3 ───────── */}
+      {step === 3 && user && splitFrame(branding, (
+        <div className="space-y-4">
+          {requiresInfoAlert}
+          <Card className="border-misa-line bg-white shadow-sm">
+            <CardHeader className="space-y-0.5 px-5 pb-3 pt-4">
+              <CardTitle className="text-base font-semibold text-misa-ink">Required Documents</CardTitle>
+              <CardDescription>Accepted formats: PDF, JPG, PNG. Maximum 10 MB each.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 px-5 pb-4 pt-0">
+              {DOC_SLOTS[category].map((slot) => {
+                const file = files[slot.key];
+                const stored = !!onFile[slot.key] && !file;
+                return (
+                  <div key={slot.key} className="flex min-h-[3.5rem] flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-md border border-misa-line px-3 py-2">
+                    <div className="flex min-w-[9rem] flex-1 items-center gap-2.5">
+                      <FileText className="h-5 w-5 shrink-0 text-misa-muted" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-medium leading-snug text-misa-ink">{slot.label}<Req /></p>
+                        {file && <p className="truncate text-xs font-medium text-misa-success" title={file.name}>{file.name}</p>}
+                        {stored && <p className="text-xs leading-snug text-misa-muted">Already on file. Upload a new one only to replace it.</p>}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {(file || stored) && (
+                        <Badge className="hidden bg-misa-success-tint text-xs text-misa-success hover:bg-misa-success-tint sm:inline-flex">
+                          <CheckCircle className="mr-1 h-3 w-3" />{file ? 'Attached' : 'On file'}
+                        </Badge>
+                      )}
+                      {(file || (stored && onFileIds[slot.key])) && (
+                        <Button type="button" size="sm" variant="outline" onClick={() => setPreview({ title: slot.label, file, docId: file ? undefined : onFileIds[slot.key], fileName: file?.name })}>
+                          <Eye className="mr-1 h-3 w-3" />Preview
+                        </Button>
+                      )}
+                      {file && (
+                        <Button type="button" size="sm" variant="ghost" className="h-9 w-9 p-0 text-misa-danger hover:bg-misa-danger-tint hover:text-misa-danger" onClick={() => handleRemoveFile(slot)} aria-label={`Remove ${slot.label}`}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                      {!file && (
+                        <label className="cursor-pointer">
+                          <input type="file" className="sr-only peer" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => handlePickFile(e, slot)} />
+                          <Button type="button" size="sm" variant="outline" asChild className="peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2">
+                            <span><Upload className="mr-1 h-3 w-3" />{stored ? 'Replace' : 'Upload'}</span>
+                          </Button>
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+
+          <Card className="border-misa-line bg-white shadow-sm">
+            <CardHeader className="space-y-0 px-5 pb-2 pt-4">
+              <CardTitle className="text-base font-semibold text-misa-ink">Consent and declaration</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 px-5 pb-4 pt-0">
+              <div className="flex items-start gap-3">
+                <input type="checkbox" id="wz-consent-data" className="mt-1 h-4 w-4 shrink-0 accent-misa-navy" checked={consentData} onChange={(e) => setConsentData(e.target.checked)} />
+                <label htmlFor="wz-consent-data" className="cursor-pointer text-sm text-misa-ink">
+                  <span className="font-semibold">I consent to MISA Zambia processing my personal data</span> for membership administration, as described in the <a href="/privacy/" target="_blank" rel="noopener" className="text-misa-blue underline">Privacy Policy</a>. I understand that our hosting and email providers may process it on servers outside Zambia.<Req />
+                </label>
+              </div>
+              <div className="flex items-start gap-3">
+                <input type="checkbox" id="wz-consent-comm" className="mt-1 h-4 w-4 shrink-0 accent-misa-navy" checked={consentComm} onChange={(e) => setConsentComm(e.target.checked)} />
+                <label htmlFor="wz-consent-comm" className="cursor-pointer text-sm text-misa-ink">
+                  I agree to receive membership-related communications from MISA Zambia by email and/or SMS.
+                </label>
+              </div>
+              <Separator className="bg-misa-line" />
+              <p className="text-xs leading-relaxed text-misa-muted">
+                I declare that all information provided in this application is true and accurate to the best of my knowledge. I understand that providing false information may result in the rejection or cancellation of my membership.
               </p>
             </CardContent>
           </Card>
-        )}
 
-        {/* ───────── Step 2 ───────── */}
-        {step === 2 && user && (
-          <div className="space-y-5">
-            {!hydrated ? (
-              <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-blue-600" /></div>
-            ) : (
-              <>
-                <Alert className="border-blue-200 bg-blue-50">
-                  <AlertDescription className="text-blue-800 text-sm">
-                    Fields marked <span className="font-bold text-red-500">*</span> are required. Details are saved on this device as you type.
-                  </AlertDescription>
-                </Alert>
-
-                {!isOrg ? (
-                  <div className="grid gap-5 lg:grid-cols-2 lg:items-start">
-                    <Card>
-                      <CardHeader><CardTitle>Personal details</CardTitle></CardHeader>
-                      <CardContent className="grid gap-4 md:grid-cols-2">
-                        <Field label="Phone number" required>
-                          <Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} />
-                        </Field>
-                        <Field label="Gender" required>
-                          <Select value={kyc.gender} onValueChange={setPick('gender')}>
-                            <SelectTrigger><SelectValue placeholder="Select gender" /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="male">Male</SelectItem>
-                              <SelectItem value="female">Female</SelectItem>
-                              <SelectItem value="other">Other / Prefer not to say</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                        <Field label="NRC number" required>
-                          <Input inputMode="numeric" placeholder="e.g. 123456/78/1" value={kyc.nrcNumber} onChange={(e) => { const deleting = e.target.value.length < kyc.nrcNumber.length; setKyc((p) => ({ ...p, nrcNumber: formatNrcInput(e.target.value, deleting) })); }} />
-                        </Field>
-                        <Field label="Date of birth" required>
-                          <Input type="date" value={kyc.dateOfBirth} onChange={setText('dateOfBirth')} />
-                        </Field>
-                        {provinceDistrict('District (where you are based)')}
-                        {!isStudent && (
-                          <Field label="Employment status" required>
-                            <Select value={kyc.employmentStatus} onValueChange={setPick('employmentStatus')}>
-                              <SelectTrigger><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="employed">Employed</SelectItem>
-                                <SelectItem value="freelance">Freelance</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </Field>
-                        )}
-                        <Field label="Professional qualifications">
-                          <Input placeholder="e.g. Bachelor of Journalism" value={kyc.professionalQualifications} onChange={setText('professionalQualifications')} />
-                        </Field>
-                        <Field label="Areas of specialization">
-                          <Input placeholder="e.g. Broadcast, Print, Online" value={kyc.areasOfSpecialization} onChange={setText('areasOfSpecialization')} />
-                        </Field>
-                      </CardContent>
-                    </Card>
-
-                    <div className="space-y-5">
-                    <Card>
-                      <CardHeader><CardTitle>{isStudent ? 'Your institution' : 'Employment details'}</CardTitle></CardHeader>
-                      <CardContent className="grid gap-4 md:grid-cols-2">
-                        <Field label={isStudent ? 'School / institution name' : 'Current employer'} required>
-                          <Input placeholder={isStudent ? 'e.g. University of Zambia' : 'Media house / organisation name'} value={kyc.currentEmployer} onChange={setText('currentEmployer')} />
-                        </Field>
-                        <Field label={isStudent ? 'Course / programme of study' : 'Job title'} required>
-                          <Input placeholder={isStudent ? 'e.g. BA Mass Communication' : 'e.g. Senior Reporter'} value={kyc.jobTitle} onChange={setText('jobTitle')} />
-                        </Field>
-                        {isStudent && (
-                          <Field label="Expected graduation date" required>
-                            <Input type="date" value={kyc.expectedGraduation} onChange={setText('expectedGraduation')} />
-                          </Field>
-                        )}
-                        <Field label={isStudent ? 'Institution address' : 'Employer address'}>
-                          <Input value={kyc.employerAddress} onChange={setText('employerAddress')} />
-                        </Field>
-                        {!isStudent && (
-                          <Field label="Duty station">
-                            <Input placeholder="City / town where you work" value={kyc.dutyStation} onChange={setText('dutyStation')} />
-                          </Field>
-                        )}
-                      </CardContent>
-                    </Card>
-
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>{isStudent ? 'Academic supervisor' : 'Supervisor'}</CardTitle>
-                        <CardDescription>
-                          {isStudent ? 'A lecturer or head of department who can vouch for you.' : 'Someone at your workplace who can confirm your details.'}
-                        </CardDescription>
-                      </CardHeader>
-                      <CardContent className="grid gap-4 md:grid-cols-2">
-                        <Field label="Full name" required><Input value={kyc.supervisorName} onChange={setText('supervisorName')} /></Field>
-                        <Field label="Position" required><Input value={kyc.supervisorPosition} onChange={setText('supervisorPosition')} /></Field>
-                        <Field label="Phone" required><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.supervisorPhone} onChange={(e) => setKyc((p) => ({ ...p, supervisorPhone: formatPhoneInput(e.target.value) }))} /></Field>
-                        <Field label="Email" required><Input type="email" value={kyc.supervisorEmail} onChange={setText('supervisorEmail')} /></Field>
-                        <Field label="Emergency contact name"><Input value={kyc.emergencyContactName} onChange={setText('emergencyContactName')} /></Field>
-                        <Field label="Emergency contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.emergencyContactPhone} onChange={(e) => setKyc((p) => ({ ...p, emergencyContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
-                      </CardContent>
-                    </Card>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid gap-5 lg:grid-cols-2 lg:items-start">
-                    <Card>
-                      <CardHeader><CardTitle>Organisation details</CardTitle></CardHeader>
-                      <CardContent className="grid gap-4 md:grid-cols-2">
-                        <Field label="Organisation name" required><Input value={kyc.organization} onChange={setText('organization')} /></Field>
-                        <Field label="Date established"><Input type="date" value={kyc.dateOfEstablishment} onChange={setText('dateOfEstablishment')} /></Field>
-                        <Field label="Organisation type" required>
-                          <Select value={kyc.organizationType} onValueChange={setPick('organizationType')}>
-                            <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="newspaper">Newspaper</SelectItem>
-                              <SelectItem value="radio">Radio Station</SelectItem>
-                              <SelectItem value="television">Television Station</SelectItem>
-                              <SelectItem value="online">Online / Digital Media</SelectItem>
-                              <SelectItem value="magazine">Magazine</SelectItem>
-                              <SelectItem value="news_agency">News Agency</SelectItem>
-                              <SelectItem value="other">Other</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                        <Field label="Ownership" required>
-                          <Select value={kyc.ownership} onValueChange={setPick('ownership')}>
-                            <SelectTrigger><SelectValue placeholder="Select ownership" /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="private">Private</SelectItem>
-                              <SelectItem value="community">Community</SelectItem>
-                              <SelectItem value="church">Church / Religious</SelectItem>
-                              <SelectItem value="ngo">NGO</SelectItem>
-                              <SelectItem value="other">Other</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </Field>
-                        <Field label="Location (city / town)" required><Input value={kyc.location} onChange={setText('location')} /></Field>
-                        {provinceDistrict('District')}
-                        <Field label="Area of coverage"><Input placeholder="e.g. Copperbelt, National" value={kyc.areaOfCoverage} onChange={setText('areaOfCoverage')} /></Field>
-                        <Field label="Languages used"><Input placeholder="e.g. English, Bemba, Nyanja" value={kyc.languagesUsed} onChange={setText('languagesUsed')} /></Field>
-                        <Field label="Media platform type"><Input placeholder="e.g. FM Radio, Online News" value={kyc.mediaPlatformType} onChange={setText('mediaPlatformType')} /></Field>
-                        <Field label="Number of staff"><Input type="number" min="1" value={kyc.numberOfStaff} onChange={setText('numberOfStaff')} /></Field>
-                        <Field label="Registration number"><Input value={kyc.registrationNumber} onChange={setText('registrationNumber')} /></Field>
-                        <Field label="Website"><Input type="url" placeholder="https://" value={kyc.website} onChange={setText('website')} /></Field>
-                        <Field label="Postal address" required className="md:col-span-2">
-                          <Textarea rows={2} value={kyc.postalAddress} onChange={setText('postalAddress')} />
-                        </Field>
-                      </CardContent>
-                    </Card>
-
-                    <Card>
-                      <CardHeader><CardTitle>Contact information</CardTitle></CardHeader>
-                      <CardContent className="grid gap-4 md:grid-cols-2">
-                        <Field label="Contact person" required><Input value={kyc.contactPerson} onChange={setText('contactPerson')} /></Field>
-                        <Field label="Contact person position" required><Input value={kyc.contactPersonPosition} onChange={setText('contactPersonPosition')} /></Field>
-                        <Field label="Phone" required><Input type="tel" inputMode="tel" autoComplete="tel" placeholder="097 123 4567 or +260 97 123 4567" value={kyc.phone} onChange={(e) => setKyc((p) => ({ ...p, phone: formatPhoneInput(e.target.value) }))} /></Field>
-                        <Field label="Landline"><Input type="tel" value={kyc.landline} onChange={setText('landline')} /></Field>
-                        <Field label="Secondary contact name"><Input value={kyc.secondaryContactName} onChange={setText('secondaryContactName')} /></Field>
-                        <Field label="Secondary contact phone"><Input type="tel" inputMode="tel" placeholder="097 123 4567" value={kyc.secondaryContactPhone} onChange={(e) => setKyc((p) => ({ ...p, secondaryContactPhone: formatPhoneInput(e.target.value) }))} /></Field>
-                        <Field label="Secondary contact email" className="md:col-span-2"><Input type="email" value={kyc.secondaryContactEmail} onChange={setText('secondaryContactEmail')} /></Field>
-                      </CardContent>
-                    </Card>
-                  </div>
-                )}
-
-                <div className="flex justify-end">
-                  <Button onClick={handleToStep3} className="h-11 px-8 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white">
-                    Continue to documents
-                  </Button>
-                </div>
-              </>
-            )}
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
+            <Button type="button" variant="outline" onClick={() => { setStep(2); window.scrollTo({ top: 0, behavior: 'smooth' }); }} disabled={submitting} className="h-11">
+              Back
+            </Button>
+            <Button onClick={handleSubmit} disabled={submitting} className={`h-11 px-8 font-semibold ${navyButton}`}>
+              {submitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Submitting...</> : 'Submit application'}
+            </Button>
           </div>
-        )}
-
-        {/* ───────── Step 3 ───────── */}
-        {step === 3 && user && (
-          <div className="space-y-5">
-            <Card>
-              <CardHeader>
-                <CardTitle>Required documents</CardTitle>
-                <CardDescription>Accepted formats: PDF, JPG, PNG. Maximum 10 MB each.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {DOC_SLOTS[category].map((slot) => {
-                  const file = files[slot.key];
-                  const stored = !!onFile[slot.key] && !file;
-                  return (
-                    <div key={slot.key} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 p-3">
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        <FileText className="h-5 w-5 shrink-0 text-gray-400" />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-gray-900">{slot.label}<Req /></p>
-                          {file && <p className="truncate text-xs font-medium text-green-600">{file.name}</p>}
-                          {stored && <p className="text-xs text-gray-500">Already on file. Upload a new one only to replace it.</p>}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {(file || stored) && (
-                          <Badge className="bg-green-100 text-green-800 hover:bg-green-100 text-xs">
-                            <CheckCircle className="mr-1 h-3 w-3" />{file ? 'Attached' : 'On file'}
-                          </Badge>
-                        )}
-                        {(file || (stored && onFileIds[slot.key])) && (
-                          <Button type="button" size="sm" variant="outline" onClick={() => setPreview({ title: slot.label, file, docId: file ? undefined : onFileIds[slot.key], fileName: file?.name })}>
-                            <Eye className="mr-1 h-3 w-3" />Preview
-                          </Button>
-                        )}
-                        {file && (
-                          <Button type="button" size="sm" variant="ghost" className="p-1 text-red-500 hover:text-red-700" onClick={() => handleRemoveFile(slot)} aria-label={`Remove ${slot.label}`}>
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        )}
-                        {!file && (
-                          <label className="cursor-pointer">
-                            <input type="file" className="hidden" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => handlePickFile(e, slot)} />
-                            <Button type="button" size="sm" variant="outline" asChild>
-                              <span><Upload className="mr-1 h-3 w-3" />{stored ? 'Replace' : 'Upload'}</span>
-                            </Button>
-                          </label>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader><CardTitle>Consent and declaration</CardTitle></CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex items-start gap-3">
-                  <input type="checkbox" id="wz-consent-data" className="mt-1" checked={consentData} onChange={(e) => setConsentData(e.target.checked)} />
-                  <label htmlFor="wz-consent-data" className="cursor-pointer text-sm text-gray-700">
-                    <span className="font-semibold">I consent to MISA Zambia processing my personal data</span> for membership administration, as described in the <a href="/privacy/" target="_blank" rel="noopener" className="text-blue-600 underline">Privacy Policy</a>. I understand that our hosting and email providers may process it on servers outside Zambia.<Req />
-                  </label>
-                </div>
-                <div className="flex items-start gap-3">
-                  <input type="checkbox" id="wz-consent-comm" className="mt-1" checked={consentComm} onChange={(e) => setConsentComm(e.target.checked)} />
-                  <label htmlFor="wz-consent-comm" className="cursor-pointer text-sm text-gray-700">
-                    I agree to receive membership-related communications from MISA Zambia by email and/or SMS.
-                  </label>
-                </div>
-                <Separator />
-                <p className="text-xs leading-relaxed text-gray-500">
-                  I declare that all information provided in this application is true and accurate to the best of my knowledge. I understand that providing false information may result in the rejection or cancellation of my membership.
-                </p>
-              </CardContent>
-            </Card>
-
-            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
-              <Button type="button" variant="outline" onClick={() => { setStep(2); window.scrollTo({ top: 0, behavior: 'smooth' }); }} disabled={submitting} className="h-11">
-                Back
-              </Button>
-              <Button onClick={handleSubmit} disabled={submitting} className="h-11 px-8 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold">
-                {submitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Submitting...</> : 'Submit application'}
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
+        </div>
+      ), false)}
 
       <DocumentPreviewDialog
         open={!!preview}

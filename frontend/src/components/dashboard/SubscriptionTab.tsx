@@ -78,6 +78,7 @@ export const SubscriptionTab = ({
   }, [user.role]);
   const onlineAllowed = !!payMode?.rules.primePayAllowed;
   const manualAllowed = !!payMode?.rules.memberReportAllowed;
+  const manualOnly = manualAllowed && !onlineAllowed;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const isApproved = user.registrationStatus === 'approved';
@@ -384,7 +385,11 @@ export const SubscriptionTab = ({
             <CheckCircle className="h-6 w-6 text-green-600 shrink-0" />
             <div>
               <AlertTitle className="text-green-900 font-bold">Application Approved!</AlertTitle>
-              <AlertDescription className="text-green-800 text-sm">Select a membership plan below and complete payment to activate your membership.</AlertDescription>
+              <AlertDescription className="text-green-800 text-sm">
+                {manualOnly
+                  ? 'Pay the fee shown below to MISA Zambia, then tell us you have paid and upload your proof of payment. Your membership starts once our finance team confirms it.'
+                  : 'Select a membership plan below and complete payment to activate your membership.'}
+              </AlertDescription>
             </div>
           </div>
         </Alert>
@@ -429,11 +434,16 @@ export const SubscriptionTab = ({
                 className={`w-full text-sm ${isApproved ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-200 text-gray-500'}`}
                 onClick={() => {
                   setIsActivationMode(true);
+                  if (manualOnly) {
+                    document.getElementById('manual-payment')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    toast.info('Pay using the details shown, then tell us you have paid.');
+                    return;
+                  }
                   availablePlansRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   toast.info('Choose a plan below and complete payment.');
                 }}
               >
-                {isApproved ? 'Activate & Pay Now' : 'Awaiting KYC Approval'}
+                {isApproved ? (manualOnly ? 'How to pay' : 'Activate & Pay Now') : 'Awaiting KYC Approval'}
               </Button>
             )}
           </CardContent>

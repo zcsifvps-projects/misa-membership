@@ -37,8 +37,8 @@ export const applicationApprovedEmail = (name: string) => ({
   html: shell(
     `Good news, ${name}`,
     `<p>Your membership application has been <strong>approved</strong>.</p>
-     <p>To activate your membership, please log in and complete payment of your membership fee. Once payment is confirmed, your certificate and Member ID will be issued.</p>`,
-    { label: 'Log in to pay', url: `${APP_URL}/dashboard` }
+     <p>To activate your membership, please log in to see your fee and how to pay it, and tell us once you have paid. When the payment is confirmed, your certificate and Member ID will be issued.</p>`,
+    { label: 'See how to pay', url: `${APP_URL}/dashboard?tab=subscription` }
   ),
 });
 
@@ -197,7 +197,7 @@ export const renewalReminderEmail = (name: string, daysLeft: number, endDate: Da
   html: shell(
     `Hello ${name}, time to renew`,
     `<p>Your MISA Zambia membership expires on <strong>${endDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</strong> (${daysLeft} day${daysLeft === 1 ? '' : 's'} from now).</p>
-     <p>Renew from your dashboard with mobile money to stay a member without a break. Your certificate and member number stay the same.</p>`,
+     <p>Pay your renewal fee and report it from your dashboard (with your proof of payment) to stay a member without a break. If you pay before your membership ends, the new year is added to the end of your current one. Your certificate and member number stay the same.</p>`,
     { label: 'Renew my membership', url: renewUrl }
   ),
 });

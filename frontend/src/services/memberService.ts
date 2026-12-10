@@ -766,6 +766,10 @@ class MemberService {
   async getPaymentsMode(): Promise<PaymentsModeInfo> {
     return await fetchJson(`${API_BASE}/payments/mode`);
   }
+  /** Admin only. Changing the mode needs a reason; the instructions can be saved on their own. */
+  async updatePaymentsMode(body: { mode?: 'manual' | 'online' | 'both'; instructions?: string; reason?: string }): Promise<PaymentsModeInfo> {
+    return await fetchJson(`${API_BASE}/config/payments`, { method: 'PUT', body: JSON.stringify(body) });
+  }
   async getPaymentDue(): Promise<PaymentDue> {
     return await fetchJson(`${API_BASE}/payments/due`);
   }

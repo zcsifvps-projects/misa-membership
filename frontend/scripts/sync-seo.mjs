@@ -70,7 +70,7 @@ const jsonLd = `<script type="application/ld+json">\n${JSON.stringify({ '@contex
 const noscript = `<noscript>
       <main>
         <h1>${esc(org.siteName)}</h1>
-        <p>Apply for MISA Zambia membership online: create an account, enter your details, upload your documents, pay by mobile money once approved, and receive your digital membership certificate. JavaScript is needed to use the application form; this page lists the key facts.</p>
+        <p>Apply for MISA Zambia membership online: create an account, enter your details, upload your documents, pay your fee once approved, and receive your digital membership certificate. JavaScript is needed to use the application form; this page lists the key facts.</p>
         <h2>Membership categories</h2>
         <ul>
 ${content.memberTypes.map((t) => `          <li><strong>${esc(t.title)}.</strong> ${esc(t.body)} ${esc(t.note)}</li>`).join('\n')}

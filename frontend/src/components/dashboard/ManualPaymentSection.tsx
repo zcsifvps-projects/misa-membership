@@ -98,7 +98,7 @@ export const ManualPaymentSection = ({ user, mode, payments, onReported }: Props
   const ref = user.memberNumber || `${user.firstName} ${user.lastName}`;
 
   return (
-    <div className="space-y-4">
+    <div id="manual-payment" className="scroll-mt-4 space-y-4">
       <Card className="border-misa-line bg-white">
         <CardHeader className="pb-3"><CardTitle className="text-base sm:text-lg text-misa-ink">How to pay</CardTitle></CardHeader>
         <CardContent className="space-y-3">

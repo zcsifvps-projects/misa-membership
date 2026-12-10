@@ -208,6 +208,11 @@ test('members and finance are emailed on report, confirmation and "not found"', 
   assert.match(SOURCE, /financeNotifiedAt/);
 });
 
+test('a member cannot use "activate from payment" to start a membership from a manual payment', () => {
+  const body = SOURCE.split("app.post('/api/subscriptions/activate-from-payment'")[1]?.slice(0, 2200) ?? '';
+  assert.match(body, /source: 'online'/);
+});
+
 test('finance and admin staff accounts are never counted as members', () => {
   assert.match(SOURCE, /role: \{ notIn: \['admin', 'finance'\] \}/);
   assert.ok(!/role: \{ not: 'admin' \}/.test(SOURCE), "no query may use role: { not: 'admin' } (finance would count as a member)");
@@ -396,4 +401,151 @@ live('login is rate limited (opt-in: it locks YOUR IP out for 15 minutes)', asyn
     limited = (await call('/api/auth/login', { method: 'POST', body: { email: 'nobody@example.com', password: 'wrong-password' } })).status === 429;
   }
   assert.ok(limited, 'no 429 after 14 failed logins');
+});
+
+// ── Part 2b: payments, finance role and payment mode (live) ─────────────────────────────────────
+// Member-token checks run with the throwaway member. The finance/admin checks are opt-in because they need real
+// local accounts:  SECURITY_TEST_FINANCE_EMAIL / _PASSWORD  and  SECURITY_TEST_ADMIN_EMAIL / _PASSWORD
+// (an admin WITHOUT two-step sign-in). The full money flow additionally needs SECURITY_TEST_PAYMENT_FLOW=1 and
+// SECURITY_TEST_MEMBER_EMAIL, the email of an APPROVED local member. It records real payments, so it is local only.
+const staffToken = async (prefix) => {
+  const email = process.env[`SECURITY_TEST_${prefix}_EMAIL`];
+  const password = process.env[`SECURITY_TEST_${prefix}_PASSWORD`];
+  if (!email || !password) return null;
+  const r = await call('/api/auth/login', { method: 'POST', body: { email, password } });
+  const j = await r.json().catch(() => ({}));
+  return j.token || null;
+};
+const liveStaff = (name, fn) => test(name, async (t) => {
+  if (!up) return t.skip(`no server answering at ${BASE}`);
+  if (!isLocal) return t.skip('finance/admin checks only run against localhost');
+  const finance = await staffToken('FINANCE');
+  const admin = await staffToken('ADMIN');
+  if (!finance || !admin) return t.skip('set SECURITY_TEST_FINANCE_* and SECURITY_TEST_ADMIN_* to run this');
+  await fn({ finance, admin, t });
+});
+
+live('an ordinary member gets 403 on every finance/staff payment route, and cannot cancel or change the mode', async () => {
+  const dummy = '00000000-0000-0000-0000-000000000000';
+  for (const [method, p] of [['POST', '/api/payments/record'], ['GET', '/api/payments/member-search?q=ab'], ['GET', '/api/payments/summary'], ['GET', '/api/payments/export'],
+    ['POST', `/api/payments/${dummy}/confirm`], ['POST', `/api/payments/${dummy}/reject`], ['POST', `/api/payments/${dummy}/cancel`], ['GET', '/api/payments/manual-changes'],
+    ['GET', '/api/finance-accounts'], ['POST', '/api/finance-accounts']]) {
+    const res = await call(p, { method, token: member.token, body: method === 'POST' ? {} : undefined });
+    assert.equal(res.status, 403, `${method} ${p} answered ${res.status} for a member`);
+  }
+  assert.equal((await call('/api/config/payments', { method: 'PUT', token: member.token, body: { mode: 'manual', reason: 'security test' } })).status, 403);
+});
+
+live('the payment mode is readable by a member but does not reveal whether PrimePay is configured', async () => {
+  const res = await call('/api/payments/mode', { token: member.token });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(['manual', 'online', 'both'].includes(body.mode));
+  assert.ok(!('primePayConfigured' in body), 'only the administrator is told this');
+  assert.equal((await call('/api/payments/mode')).status, 401);
+});
+
+live('manual mode: PrimePay initiate/status/card are refused with 409 and callbacks are acknowledged but ignored', async () => {
+  const mode = (await (await call('/api/payments/mode', { token: member.token })).json()).mode;
+  if (mode !== 'manual') return; // the other modes are covered by the unit tests; this check is for the default
+  assert.equal((await call('/api/payments/mobile-money/initiate', { method: 'POST', token: member.token, body: { tier: 'bronze' } })).status, 409);
+  assert.equal((await call('/api/payments/mobile-money/status?reference=x', { token: member.token })).status, 409);
+  assert.equal((await call('/api/payments/initiate-card', { method: 'POST', token: member.token, body: { tier: 'bronze' } })).status, 409);
+  // callbacks with no credentials are still refused (never reaches the mode check)
+  assert.equal((await call('/api/payments/mobile-money/callback', { method: 'POST', body: {} })).status, 401);
+});
+
+live('online mode: a member report is refused with 409 (only checked when the server is in online mode)', async () => {
+  const mode = (await (await call('/api/payments/mode', { token: member.token })).json()).mode;
+  if (mode !== 'online') return;
+  const form = new FormData();
+  form.append('amount', '100'); form.append('receivedAt', new Date().toISOString().slice(0, 10)); form.append('method', 'bank_transfer'); form.append('reference', 'SEC-ONLINE-TEST');
+  assert.equal((await call('/api/payments/report', { method: 'POST', token: member.token, body: form })).status, 409);
+});
+
+live('reporting a payment needs proof, a valid file, and an approved application', async () => {
+  const mode = (await (await call('/api/payments/mode', { token: member.token })).json()).mode;
+  if (mode === 'online') return;
+  const noFile = new FormData();
+  noFile.append('amount', '100'); noFile.append('receivedAt', new Date().toISOString().slice(0, 10)); noFile.append('method', 'bank_transfer'); noFile.append('reference', 'SEC-NOFILE-TEST');
+  assert.equal((await call('/api/payments/report', { method: 'POST', token: member.token, body: noFile })).status, 400, 'no proof must be refused');
+  const fake = new FormData();
+  fake.append('file', new Blob(['this is not a pdf'], { type: 'application/pdf' }), 'proof.pdf');
+  fake.append('amount', '100'); fake.append('receivedAt', new Date().toISOString().slice(0, 10)); fake.append('method', 'bank_transfer'); fake.append('reference', 'SEC-FAKEFILE-TEST');
+  assert.equal((await call('/api/payments/report', { method: 'POST', token: member.token, body: fake })).status, 400, 'a fake PDF must be refused');
+  assert.equal((await call('/api/payments/report', { method: 'POST', body: noFile })).status, 401);
+});
+
+live("a member cannot open another person's document or payment proof", async () => {
+  const other = '00000000-0000-0000-0000-000000000000';
+  const res = await call(`/api/documents/file/${other}`, { token: member.token });
+  assert.ok([403, 404].includes(res.status), `answered ${res.status}`);
+  const links = await call('/api/documents/links', { method: 'POST', token: member.token, body: { ids: [other] } });
+  assert.ok(links.status === 200 ? Object.keys((await links.json()).links ?? {}).length === 0 : [400, 403, 404].includes(links.status));
+});
+
+liveStaff('finance gets 403 on every admin route (members, documents, applications, audit, backups, settings, announcements, stats)', async ({ finance }) => {
+  for (const r of adminGets) {
+    const res = await call(r.path, { token: finance });
+    assert.equal(res.status, 403, `${r.method} ${r.path} answered ${res.status} for finance`);
+  }
+});
+
+liveStaff('admin gets 403 on record, confirm, reject and member search (finance only)', async ({ admin }) => {
+  const dummy = '00000000-0000-0000-0000-000000000000';
+  assert.equal((await call('/api/payments/record', { method: 'POST', token: admin, body: {} })).status, 403);
+  assert.equal((await call(`/api/payments/${dummy}/confirm`, { method: 'POST', token: admin, body: {} })).status, 403);
+  assert.equal((await call(`/api/payments/${dummy}/reject`, { method: 'POST', token: admin, body: { reason: 'security test' } })).status, 403);
+  assert.equal((await call('/api/payments/member-search?q=ab', { token: admin })).status, 403);
+});
+
+liveStaff('admin and finance can both read payments; cancel needs a reason; PrimePay cannot be chosen when it is not configured', async ({ finance, admin }) => {
+  assert.equal((await call('/api/payments', { token: finance })).status, 200);
+  assert.equal((await call('/api/payments', { token: admin })).status, 200);
+  assert.equal((await call('/api/payments/summary', { token: finance })).status, 200);
+  const dummy = '00000000-0000-0000-0000-000000000000';
+  assert.equal((await call(`/api/payments/${dummy}/cancel`, { method: 'POST', token: admin, body: {} })).status, 400, 'a reason is required');
+  const info = await (await call('/api/payments/mode', { token: admin })).json();
+  assert.equal(typeof info.primePayConfigured, 'boolean');
+  if (!info.primePayConfigured) {
+    const res = await call('/api/config/payments', { method: 'PUT', token: admin, body: { mode: 'online', reason: 'security test' } });
+    assert.equal(res.status, 409, 'online must be refused when PrimePay is not configured');
+    assert.equal((await (await call('/api/payments/mode', { token: admin })).json()).mode, info.mode, 'a refused switch changes nothing');
+  }
+  const other = info.mode === 'manual' ? 'both' : 'manual';
+  assert.equal((await call('/api/config/payments', { method: 'PUT', token: admin, body: { mode: other } })).status, 400, 'a mode change without a reason must be refused');
+  assert.equal((await (await call('/api/payments/mode', { token: admin })).json()).mode, info.mode, 'a refused change leaves the mode as it was');
+});
+
+const flowOn = process.env.SECURITY_TEST_PAYMENT_FLOW === '1' && !!process.env.SECURITY_TEST_MEMBER_EMAIL;
+liveStaff('money flow (local only, records real test payments): below fee refused, duplicate refused, confirm twice harmless, cancel frees the reference, mode untouched', async ({ finance, admin, t }) => {
+  if (!flowOn) return t.skip('set SECURITY_TEST_PAYMENT_FLOW=1 and SECURITY_TEST_MEMBER_EMAIL (an approved local member) to run this');
+  const modeBefore = (await (await call('/api/payments/mode', { token: admin })).json()).mode;
+  const found = await (await call(`/api/payments/member-search?q=${encodeURIComponent(process.env.SECURITY_TEST_MEMBER_EMAIL)}`, { token: finance })).json();
+  assert.ok(found.length >= 1, 'the test member was not found');
+  const m = found[0];
+  const allowedKeys = ['id', 'firstName', 'lastName', 'email', 'memberNumber', 'membershipCategory', 'membershipTier', 'membershipStatus', 'isAssociate', 'applicationApproved', 'amountDue', 'suggestedKind'];
+  assert.deepEqual(Object.keys(m).sort(), allowedKeys.sort(), 'finance search must return only the limited fields');
+  assert.ok(m.amountDue > 0, 'the test member needs a configured fee');
+  const rec = (amount, reference) => call('/api/payments/record', { method: 'POST', token: finance, body: { userId: m.id, kind: m.suggestedKind, amount, receivedAt: new Date().toISOString().slice(0, 10), method: 'bank_transfer', reference } });
+  const ref = `SEC-FLOW-${Date.now()}`;
+  assert.equal((await rec(m.amountDue - 1, ref)).status, 422, 'below the fee must be refused');
+  const ok = await rec(m.amountDue, ref);
+  assert.equal(ok.status, 201);
+  const first = (await ok.json()).payment;
+  assert.match(first.receiptNumber, /^RCT-\d{4}-\d{4,}$/);
+  assert.equal((await rec(m.amountDue, ref)).status, 409, 'the same reference must be refused');
+  assert.equal((await rec(m.amountDue, ref.toLowerCase())).status, 409, 'case must not make a duplicate look new');
+  const again = await call(`/api/payments/${first.id}/confirm`, { method: 'POST', token: finance, body: {} });
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).alreadyConfirmed, true, 'confirming twice must change nothing');
+  const cancel = await call(`/api/payments/${first.id}/cancel`, { method: 'POST', token: admin, body: { reason: 'security test clean-up' } });
+  assert.equal(cancel.status, 200);
+  const list = await (await call(`/api/payments?q=${encodeURIComponent(ref)}`, { token: admin })).json();
+  assert.ok(list.some((p) => p.id === first.id && p.status === 'cancelled'), 'a cancelled payment stays in the list');
+  const reuse = await rec(m.amountDue, ref);
+  assert.equal(reuse.status, 201, 'cancelling frees the reference');
+  const second = (await reuse.json()).payment;
+  await call(`/api/payments/${second.id}/cancel`, { method: 'POST', token: admin, body: { reason: 'security test clean-up' } });
+  assert.equal((await (await call('/api/payments/mode', { token: admin })).json()).mode, modeBefore, 'the payment mode must not change');
 });

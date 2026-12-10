@@ -2684,7 +2684,8 @@ app.post('/api/subscriptions/activate-from-payment', authenticateToken, async (r
     }
 
     const payment = await prisma.payment.findFirst({
-      where: { userId: String(userId), transactionId: String(referenceId) }
+      // Online (PrimePay) payments only: manual payments are confirmed and applied by finance, never by the member.
+      where: { userId: String(userId), transactionId: String(referenceId), source: 'online' }
     });
 
     if (!payment) {

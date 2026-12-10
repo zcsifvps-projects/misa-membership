@@ -72,7 +72,7 @@ those 13 checks are written but **were not run**. Run them once on your machine 
 - [ ] Deploy the new `deploy/nginx.misamembership.online.conf`, run certbot, confirm HTTP redirects to HTTPS
 - [ ] Check headers: `curl -sI https://misamembership.online | grep -iE "strict|content-security|x-frame|nosniff"`
 - [ ] Run the live tests against a local copy: `cd backend && npm run test:security`
-- [ ] One real test payment, and one failed one, with PrimePay's test credentials
+- [ ] Manual payments: one reported payment confirmed by finance, one marked "can't find it", one recorded directly by finance (see `docs/PAYMENTS.md`). If PrimePay is used: one real test payment and one failed one
 - [ ] `git log --all -p -S'Misa#' | head` prints nothing; `git ls-files | grep -Ei "\.env|\.sql|uploads/"` prints nothing
 - [ ] Decide on `ADMIN_ALLOWED_IPS`; each admin turns on two-factor (Settings); set `BACKUP_ENCRYPTION_KEY` and `BACKUP_PASSPHRASE`
 
@@ -169,7 +169,7 @@ those 13 checks are written but **were not run**. Run them once on your machine 
 - [ ] Deploy the new `deploy/nginx.misamembership.online.conf`, run certbot, confirm HTTP redirects to HTTPS
 - [ ] Check headers: `curl -sI https://misamembership.online | grep -iE "strict|content-security|x-frame|nosniff"`
 - [ ] Run the live tests against a local copy: `cd backend && npm run test:security`
-- [ ] One real test payment, and one failed one, with PrimePay's test credentials
+- [ ] Manual payments: one reported payment confirmed by finance, one marked "can't find it", one recorded directly by finance (see `docs/PAYMENTS.md`). If PrimePay is used: one real test payment and one failed one
 - [ ] `git log --all -p -S'Misa#' | head` prints nothing; `git ls-files | grep -Ei "\.env|\.sql|uploads/"` prints nothing
 - [ ] Decide on `ADMIN_ALLOWED_IPS`; each admin turns on two-factor (Settings); set `BACKUP_ENCRYPTION_KEY` and `BACKUP_PASSPHRASE`
 
@@ -191,3 +191,23 @@ those 13 checks are written but **were not run**. Run them once on your machine 
 Still open: login token in localStorage (HttpOnly cookies), two-factor not mandatory, no CAPTCHA, member-uploaded files are not virus-scanned, and the data-protection registration and legal reviews listed above.
 
 How these were checked: the backend and frontend type-check with no errors; the TOTP code, recovery codes, secret encryption and backup encryption have automated or scripted tests (including wrong-key and tampered-file cases); the route-guard test still passes. They have not been exercised against a live database, e-mail service or payment provider, so test each flow once locally before relying on it.
+
+---
+
+## Update, 10 December 2026: manual payments, Finance role, payment-method switch
+
+| Item | Status |
+|---|---|
+| Someone who approves members could also mark them paid | Prevented: only a `finance` account records and confirms payments; admins get 403 on those routes. Finance gets 403 on every admin route (members, documents, applications, audit, backups, settings, announcements, stats) and can open proofs of payment only, never ID documents |
+| Admin override could create payment records | Refused (403). Tier/validity overrides need a reason and appear under Manual changes and in the audit log |
+| Payment amount trusted from the browser | Never: the fee is computed on the server and below-fee payments are refused |
+| Double confirmation / duplicate payments | The confirm step claims the row atomically (second call changes nothing); references are unique and normalised; receipts are unique and sequential |
+| Proof-of-payment uploads | Same hardening as documents (type, size, file signature, generated names, short-lived links); reports are rate limited and capped at 3 open per member; the generic upload route refuses the proof type |
+| Members saw internal payment fields | Members now receive a trimmed view of their own payments |
+| PrimePay routes while switched off | Refused with 409; callbacks check credentials first, then are acknowledged and ignored |
+| CSV export formula injection | Cells starting with `=`, `+`, `-`, `@`, tab or CR are neutralised |
+| Admin and finance accounts counted as members | Excluded from member lists and statistics unless they hold a genuine membership |
+
+Tests: unit tests for the money rules, the confirm/renew core (run against an in-memory database), eligibility and email escaping; static
+route-classification tests; opt-in live tests in `backend/tests/security.test.mjs` (see `docs/PAYMENTS.md`). The live tests and the database
+changes have **not** been run against a real server in the build environment: run them locally before deploying.

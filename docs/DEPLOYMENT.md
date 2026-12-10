@@ -21,7 +21,7 @@ Use letters and digits only in the database password (special characters break `
 
 Minimum for production: `DATABASE_URL`, `PORT=3002`, a NEW `JWT_SECRET` (`openssl rand -hex 32`),
 `APP_BASE_URL=https://misamembership.online`, `NODE_ENV=production`, `CORS_ORIGINS`, `ADMIN_SEED_PASSWORD`,
-the four `SMTP_*` values plus `SMTP_FROM` (Brevo), and the three `PRIMEPAY_*` values.
+the four `SMTP_*` values plus `SMTP_FROM` (Brevo). The three `PRIMEPAY_*` values are needed only if you switch members to online payment; by default members pay MISA directly (see `docs/PAYMENTS.md`).
 Never reuse a secret that was ever shown in a chat, a screenshot or a committed file.
 
 ## 4. First build and start
@@ -47,7 +47,8 @@ into a scratch database to prove it works.
 
 ## 7. Before real members use it
 - Change both admin passwords: `cd backend && npm run set-admin-password -- <admin email>`.
-- Set `PRIMEPAY_API_KEY` and the callback username/password, then run one real test payment.
+- Sign in as admin, open Settings and fill in **How members pay** (the bank and mobile-money details members should pay into). Create a finance account (System, Finance accounts) and do one full test: report a payment as a member, confirm it as finance.
+- Only if you will use online payment: set `PRIMEPAY_API_KEY` and the callback username/password, then run one real test payment before choosing Online or Both.
 - Send yourself a password-reset email to confirm Brevo delivers.
 - Run `cd backend && npm run test:security` against the LOCAL server (never production) and keep the output.
 - Each admin turns on two-factor sign-in (Dashboard, Settings) and stores the recovery codes safely.

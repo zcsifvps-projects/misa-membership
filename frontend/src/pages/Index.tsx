@@ -52,7 +52,7 @@ const Index = () => {
     { icon: User, title: 'Register', description: 'Create your account online in minutes \u2014 no paper forms.' },
     { icon: Upload, title: 'Apply & Upload', description: 'Complete your application and upload your supporting documents securely.' },
     { icon: Kanban, title: 'Get Reviewed', description: 'The MISA Zambia Secretariat reviews your application and keeps you informed.' },
-    { icon: CreditCard, title: 'Pay Online', description: 'Once approved, pay your membership fee securely by mobile money.' },
+    { icon: CreditCard, title: 'Pay Your Fee', description: 'Once approved, pay MISA by bank or mobile-money transfer and upload your proof of payment.' },
     { icon: BadgeCheck, title: 'Get Certified', description: 'Receive your official digital membership certificate and Member ID instantly.' },
   ];
 

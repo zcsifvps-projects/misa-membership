@@ -26,6 +26,8 @@ const DEFAULTS: CertConfig = {
   signatory2Script: 'Dyson Goma',
 };
 
+import { PaymentMethodCard } from './PaymentMethodCard';
+
 export const SettingsTab = () => {
   const [config, setConfig] = useState<CertConfig>(DEFAULTS);
   const [loading, setLoading] = useState(true);
@@ -98,7 +100,7 @@ export const SettingsTab = () => {
     <div className="space-y-6 min-w-0 max-w-3xl">
       <div>
         <h2 className="text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Settings</h2>
-        <p className="text-gray-600 mt-1">Certificate signatories and your account security.</p>
+        <p className="text-gray-600 mt-1">Certificate signatories, how members pay, and your account security.</p>
       </div>
       <Card>
         <CardHeader>
@@ -120,6 +122,7 @@ export const SettingsTab = () => {
           </div>
         </CardContent>
       </Card>
+      <PaymentMethodCard />
       <TwoFactorCard />
     </div>
   );

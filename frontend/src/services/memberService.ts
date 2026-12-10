@@ -25,7 +25,9 @@ import {
   PaymentSummary,
   PaymentMemberMatch,
   ManualChange,
-  FinanceAccount
+  FinanceAccount,
+  PaymentsModeInfo,
+  PaymentDue
 } from '@/types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -760,6 +762,29 @@ class MemberService {
     const res = await fetch(url.toString(), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw new Error('The export could not be created.');
     return await res.blob();
+  }
+  async getPaymentsMode(): Promise<PaymentsModeInfo> {
+    return await fetchJson(`${API_BASE}/payments/mode`);
+  }
+  async getPaymentDue(): Promise<PaymentDue> {
+    return await fetchJson(`${API_BASE}/payments/due`);
+  }
+  /** Member: "I've paid" with proof of payment (multipart: the proof file is required). */
+  async reportPayment(body: { amount: number; receivedAt: string; method: string; methodDetail?: string; reference: string; payerName?: string }, proof: File): Promise<{ id: string }> {
+    const form = new FormData();
+    form.append('file', proof);
+    form.append('amount', String(body.amount));
+    form.append('receivedAt', body.receivedAt);
+    form.append('method', body.method);
+    form.append('reference', body.reference);
+    if (body.methodDetail) form.append('methodDetail', body.methodDetail);
+    if (body.payerName) form.append('payerName', body.payerName);
+    const token = getToken();
+    const res = await fetch(`${API_BASE}/payments/report`, { method: 'POST', body: form, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (res.status === 401) { localStorage.removeItem('authToken'); localStorage.removeItem('currentUser'); window.location.href = '/login'; throw new Error('Session expired. Please log in again.'); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'The payment could not be reported.');
+    return data;
   }
   async getManualChanges(): Promise<ManualChange[]> {
     return await fetchJson(`${API_BASE}/payments/manual-changes`);

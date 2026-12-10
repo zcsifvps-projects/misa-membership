@@ -12,7 +12,8 @@ import {
   Phone, Pencil, Plus, Trash2, Save, X
 } from 'lucide-react';
 import { memberService } from '@/services/memberService';
-import { User, MembershipTier, Subscription, Payment, MemberStats } from '@/types';
+import { User, MembershipTier, Subscription, Payment, MemberStats, PaymentsModeInfo } from '@/types';
+import { ManualPaymentSection } from './ManualPaymentSection';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -69,6 +70,14 @@ export const SubscriptionTab = ({
   // const [cardPaymentUrl, setCardPaymentUrl] = useState<string | null>(null);
   const [isActivationMode, setIsActivationMode] = useState(false);
   const availablePlansRef = useRef<HTMLDivElement | null>(null);
+  // How members pay right now (set by the administrator): manual, online or both. Unknown until loaded, so nothing flashes.
+  const [payMode, setPayMode] = useState<PaymentsModeInfo | null>(null);
+  useEffect(() => {
+    if (user.role === 'admin') return;
+    memberService.getPaymentsMode().then(setPayMode).catch(() => setPayMode(null));
+  }, [user.role]);
+  const onlineAllowed = !!payMode?.rules.primePayAllowed;
+  const manualAllowed = !!payMode?.rules.memberReportAllowed;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const isApproved = user.registrationStatus === 'approved';
@@ -381,6 +390,10 @@ export const SubscriptionTab = ({
         </Alert>
       )}
 
+      {payMode && manualAllowed && (isApproved || !!currentSubscription) && (
+        <ManualPaymentSection user={user} mode={payMode} payments={userPayments} onReported={loadSubscriptionData} />
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Current Plan */}
         <Card className={isPendingActivation ? 'border-2 border-green-200' : ''}>
@@ -481,8 +494,8 @@ export const SubscriptionTab = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <Badge variant="outline" className={`text-[9px] ${payment.status === 'completed' ? 'bg-green-50 text-green-700' : payment.status === 'pending' ? 'bg-yellow-50 text-yellow-700' : 'bg-red-50 text-red-700'}`}>
-                      {payment.status}
+                    <Badge variant="outline" className={`text-[9px] ${payment.status === 'completed' ? 'bg-green-50 text-green-700' : payment.status === 'pending' || payment.status === 'reported' ? 'bg-yellow-50 text-yellow-700' : payment.status === 'cancelled' ? 'bg-gray-50 text-gray-600' : 'bg-red-50 text-red-700'}`}>
+                      {payment.status === 'reported' ? 'waiting for confirmation' : payment.status === 'rejected' ? 'not found' : payment.status}
                     </Badge>
                     <span className="font-bold text-xs">ZMW {payment.amount}</span>
                   </div>
@@ -492,8 +505,8 @@ export const SubscriptionTab = ({
           </CardContent>
         </Card>
 
-        {/* Payment Channels */}
-        <Card>
+        {/* Payment Channels (online payments only) */}
+        {onlineAllowed && <Card>
           <CardHeader><CardTitle className="text-base sm:text-lg">Official Payment Channels</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             <p className="text-sm font-semibold text-gray-700">Mobile Money</p>
@@ -526,7 +539,7 @@ export const SubscriptionTab = ({
               <AlertDescription className="text-blue-800 text-xs">Use your Member ID or Full Name as payment reference.</AlertDescription>
             </Alert>
           </CardContent>
-        </Card>
+        </Card>}
       </div>
 
       {/* Available Plans */}
@@ -567,7 +580,7 @@ export const SubscriptionTab = ({
                           ))}
                           {tier.features.length > 4 && <li className="text-xs text-gray-400">+{tier.features.length - 4} more</li>}
                         </ul>
-                        {showPaymentButtons && (
+                        {showPaymentButtons && onlineAllowed && (
                           <div className="space-y-2">
                             <Input
                               placeholder="Mobile money number"

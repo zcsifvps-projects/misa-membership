@@ -22,7 +22,7 @@ import { initiateCollection, fetchCollectionStatus, initiateCardPayment, mapColl
 import { MEMBERSHIP_FEES } from './membershipFees';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from './mailer';
-import { welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
+import { paymentReportedEmail, paymentConfirmedEmail, paymentNotFoundEmail, financePaymentReportedEmail, welcomeEmail, applicationApprovedEmail, applicationRejectedEmail, infoRequestedEmail, paymentReceiptEmail, passwordResetEmail, announcementEmail, applicationUnderReviewEmail, memberInviteEmail, draftReminderEmail, renewalReminderEmail, accountDeletedEmail } from './emailTemplates';
 import rateLimit from 'express-rate-limit';
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -1476,7 +1476,8 @@ app.get('/api/documents', authenticateToken, async (req, res) => {
     // Members only ever see their own documents (this used to return EVERY member's documents
     // to any logged-in user when no userId was given).
     const scopedUserId = requester?.role === 'admin' ? (userId ? String(userId) : null) : String(requester?.id);
-    const where = scopedUserId ? { userId: scopedUserId } : {};
+    // Payment proofs are kept with the payment, not in the KYC document list.
+    const where = { ...(scopedUserId ? { userId: scopedUserId } : {}), type: { not: 'payment_proof' } };
     const docs = await prisma.document.findMany({ where, orderBy: { uploadedAt: 'desc' } });
     res.json(docs);
   } catch (err) {
@@ -1510,6 +1511,8 @@ app.post('/api/documents/upload', authenticateToken, uploadLimiter, handleDocume
     }
     const { userId, applicationId, type = 'other', name } = req.body;
     if (!userId) { discard(); return res.status(400).json({ error: 'userId is required' }); }
+    // Proofs of payment are created only by POST /api/payments/report, which ties them to a payment.
+    if (String(type) === 'payment_proof') { discard(); return res.status(400).json({ error: 'Use the payment form to upload proof of payment.' }); }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const uploader = (req as any).user;
     if (uploader?.role !== 'admin') {
@@ -1558,10 +1561,14 @@ app.post('/api/documents/links', authenticateToken, async (req, res) => {
     const requester = (req as any).user;
     const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 50) : [];
     if (ids.length === 0) return res.json({});
-    const docs = await prisma.document.findMany({ where: { id: { in: ids } }, select: { id: true, userId: true } });
+    const docs = await prisma.document.findMany({ where: { id: { in: ids } }, select: { id: true, userId: true, type: true } });
+    // Finance may open payment proofs only (never ID documents), and only ones attached to a payment.
+    const proofIds = requester.role === 'finance'
+      ? new Set((await prisma.payment.findMany({ where: { proofDocumentId: { in: docs.filter((d) => d.type === 'payment_proof').map((d) => d.id) } }, select: { proofDocumentId: true } })).map((p) => p.proofDocumentId))
+      : new Set<string | null>();
     const links: Record<string, string> = {};
     for (const d of docs) {
-      if (requester.role === 'admin' || d.userId === requester.id) {
+      if (requester.role === 'admin' || d.userId === requester.id || (requester.role === 'finance' && proofIds.has(d.id))) {
         links[d.id] = jwt.sign({ purpose: 'doc', docId: d.id }, JWT_SECRET, {
           expiresIn: '15m', issuer: JWT_ISSUER, audience: DOC_LINK_AUDIENCE, subject: requester.id, algorithm: 'HS256',
         });
@@ -1589,8 +1596,10 @@ app.get('/api/documents/file/:id', async (req, res) => {
     } else if (headerToken) {
       const who = await verifySession(headerToken);
       if (!who) return res.status(403).json({ error: 'Invalid or expired token' });
-      const owner = await prisma.document.findUnique({ where: { id: req.params.id }, select: { userId: true } });
-      allowed = !!owner && (who.role === 'admin' || owner.userId === who.id);
+      const owner = await prisma.document.findUnique({ where: { id: req.params.id }, select: { userId: true, type: true } });
+      const financeProof = who.role === 'finance' && owner?.type === 'payment_proof'
+        && !!(await prisma.payment.findFirst({ where: { proofDocumentId: req.params.id }, select: { id: true } }));
+      allowed = !!owner && (who.role === 'admin' || owner.userId === who.id || financeProof);
     } else {
       return res.status(401).json({ error: 'Access token required' });
     }
@@ -2929,13 +2938,25 @@ app.get('/api/payments', authenticateToken, async (req, res) => {
       take: PAYMENT_LIST_LIMIT,
       include: { user: { select: { firstName: true, lastName: true, email: true, memberNumber: true } } },
     });
-    if (!isStaffReq) return res.json(payments);
+    if (!isStaffReq) {
+      // Members see their own payments, without internal fields (who recorded it, notes, normalised keys, cancel reasons).
+      return res.json(payments.map((p) => ({
+        id: p.id, userId: p.userId, amount: p.amount, currency: p.currency, status: p.status, paymentMethod: p.paymentMethod,
+        methodDetail: p.methodDetail, source: p.source, kind: p.kind, reference: p.reference, transactionId: p.transactionId,
+        receivedAt: p.receivedAt, reportedAt: p.reportedAt, createdAt: p.createdAt, receiptNumber: p.receiptNumber,
+        rejectedReason: p.rejectedReason, description: p.description, tier: p.tier, billingPeriod: p.billingPeriod, subscriptionId: p.subscriptionId,
+      })));
+    }
     // Staff also see who recorded, confirmed or cancelled each payment.
     const ids = [...new Set(payments.flatMap((p) => [p.recordedById, p.confirmedById, p.rejectedById, p.cancelledById]).filter((v): v is string => !!v))];
     const people = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } }) : [];
     const nameById = new Map(people.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()]));
+    const proofIds = payments.map((p) => p.proofDocumentId).filter((v): v is string => !!v);
+    const proofDocs = proofIds.length ? await prisma.document.findMany({ where: { id: { in: proofIds } }, select: { id: true, mimeType: true } }) : [];
+    const mimeById = new Map(proofDocs.map((d) => [d.id, d.mimeType]));
     res.json(payments.map((p) => ({
       ...p,
+      proofMimeType: p.proofDocumentId ? mimeById.get(p.proofDocumentId) || null : null,
       recordedByName: p.recordedById ? nameById.get(p.recordedById) || null : null,
       confirmedByName: p.confirmedById ? nameById.get(p.confirmedById) || null : null,
       rejectedByName: p.rejectedById ? nameById.get(p.rejectedById) || null : null,
@@ -2984,6 +3005,151 @@ app.get('/api/payments/member-search', requireFinance, async (req, res) => {
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// ── Member side: what do I owe, and "I've paid" with proof of payment ───────────────────────────────
+const reportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  message: { error: 'Too many payment reports. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const MEMBER_REPORT_METHODS = ['bank_transfer', 'mobile_money', 'cheque', 'other'];
+const MAX_OPEN_REPORTS = 3;
+
+const sendPaymentEmail = (to: string, e: { subject: string; html: string }) => { sendEmail(to, e.subject, e.html).catch(() => {}); };
+
+// Finance is told by email when a member reports a payment (and sees the badge and the queue). At most one email per
+// finance person every two minutes, so a burst of reports cannot flood an inbox; the email says how many are waiting.
+const financeNotifiedAt = new Map<string, number>();
+const notifyFinanceOfReport = async (memberName: string, amount: number, reference: string) => {
+  try {
+    const staff = await prisma.user.findMany({ where: { role: 'finance', membershipStatus: 'active' }, select: { id: true, firstName: true, lastName: true, email: true } });
+    if (staff.length === 0) return;
+    const waiting = await prisma.payment.count({ where: { status: 'reported', source: 'manual' } });
+    const now = Date.now();
+    for (const f of staff) {
+      if (now - (financeNotifiedAt.get(f.id) || 0) < 2 * 60 * 1000) continue;
+      financeNotifiedAt.set(f.id, now);
+      sendPaymentEmail(f.email, financePaymentReportedEmail(`${f.firstName} ${f.lastName}`.trim(), memberName, amount, reference, waiting));
+    }
+  } catch (e) {
+    console.error('Finance notification failed', e);
+  }
+};
+
+// The member's own fee, computed on the server (the form shows it; it is never taken from the browser).
+app.get('/api/payments/due', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    if (requester.role === 'admin' || requester.role === 'finance') return res.status(403).json({ error: 'Not available for staff accounts.' });
+    const u = await prisma.user.findUnique({ where: { id: requester.id }, include: { _count: { select: { subscriptions: true } } } });
+    if (!u) return res.status(404).json({ error: 'Account not found' });
+    const open = await prisma.payment.count({ where: { userId: u.id, status: 'reported' } });
+    res.json({
+      amountDue: await feeDueForUser(u),
+      kind: u._count.subscriptions > 0 ? 'renewal' : 'registration',
+      isAssociate: !!u.isAssociate,
+      membershipTier: u.membershipTier,
+      memberNumber: u.memberNumber,
+      canReport: u.registrationStatus === 'approved' || u._count.subscriptions > 0,
+      openReports: open,
+      maxOpenReports: MAX_OPEN_REPORTS,
+    });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// A member says "I've paid". Proof of payment is REQUIRED: a screenshot, photo or PDF, stored with the same checks as
+// documents (type, size, file signature, generated name, short-lived links). Nothing is activated here: finance confirms.
+app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumentUpload, async (req, res) => {
+  const discard = () => { try { if (req.file) fs.unlinkSync(req.file.path); } catch { /* already gone */ } };
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    if (requester.role === 'admin' || requester.role === 'finance') { discard(); throw new ApiError(403, 'Staff accounts do not report payments.'); }
+    if (!modeRules(await getPaymentsMode()).memberReportAllowed) {
+      discard();
+      throw new ApiError(409, 'Reporting a payment is switched off. Please pay online instead.', 'MANUAL_REPORTS_OFF');
+    }
+    if (!req.file) throw new ApiError(400, 'Proof of payment is required. Please upload a screenshot, photo or PDF.');
+    if (!fileLooksLike(req.file.path, req.file.mimetype)) { discard(); throw new ApiError(400, 'That file is not a valid PDF, PNG or JPEG.'); }
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const amount = Number(b.amount);
+    const receivedAt = new Date(String(b.receivedAt || ''));
+    const methodLabel = MEMBER_REPORT_METHODS.includes(String(b.method)) ? PAYMENT_METHOD_LABELS[String(b.method)] : undefined;
+    const key = referenceKey(b.reference);
+    const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) { discard(); throw new ApiError(400, 'Enter the amount you paid.'); }
+    if (isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now() + 24 * 3600 * 1000 || receivedAt.getTime() < Date.now() - 2 * 365 * 24 * 3600 * 1000) {
+      discard(); throw new ApiError(400, 'Enter the date you paid (not in the future, and within the last 2 years).');
+    }
+    if (!methodLabel) { discard(); throw new ApiError(400, 'Choose how you paid.'); }
+    if (!key) { discard(); throw new ApiError(400, 'Enter the payment reference (at least 3 characters), exactly as it appears on your proof.'); }
+
+    const user = await prisma.user.findUnique({ where: { id: requester.id }, include: { _count: { select: { subscriptions: true } } } });
+    if (!user) { discard(); throw new ApiError(404, 'Account not found'); }
+    const isRenewal = user._count.subscriptions > 0;
+    if (!isRenewal && user.registrationStatus !== 'approved') { discard(); throw new ApiError(409, 'You can pay once your application has been approved.'); }
+    if (await prisma.payment.count({ where: { userId: user.id, status: 'reported' } }) >= MAX_OPEN_REPORTS) {
+      discard(); throw new ApiError(409, `You already have ${MAX_OPEN_REPORTS} payments waiting for confirmation. Please wait for finance to confirm them.`);
+    }
+    const due = await feeDueForUser(user);
+    if (due !== null && !assessAmount(amount, due).accepted) {
+      discard(); throw new ApiError(422, `The amount is less than the membership fee of ZMW ${due.toFixed(2)}. Please check the amount, or contact MISA if you paid in parts.`, 'AMOUNT_BELOW_FEE');
+    }
+    const duplicateMessage = 'This payment reference has already been reported or recorded. If you have not heard from us, please contact MISA.';
+    if (await prisma.payment.findUnique({ where: { referenceKey: key } })) { discard(); throw new ApiError(409, duplicateMessage, 'DUPLICATE_REFERENCE'); }
+
+    const kb = req.file.size / 1024;
+    const docId = uuidv4();
+    const paymentId = uuidv4();
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.document.create({
+          data: {
+            id: docId, userId: user.id, type: 'payment_proof',
+            name: String(req.file!.originalname || 'proof-of-payment').replace(/[\r\n\0]/g, ' ').slice(0, 200),
+            fileName: req.file!.filename, fileSize: req.file!.size,
+            fileSizeFormatted: kb < 1024 ? `${kb.toFixed(1)} KB` : `${(kb / 1024).toFixed(2)} MB`,
+            mimeType: req.file!.mimetype, url: `/uploads/documents/${req.file!.filename}`, status: 'pending',
+          },
+        });
+        await tx.payment.create({
+          data: {
+            id: paymentId, userId: user.id, amount, currency: 'ZMW', status: 'reported', source: 'manual', kind: isRenewal ? 'renewal' : 'registration',
+            paymentMethod: methodLabel, methodDetail: text(b.methodDetail, 80), reference: String(b.reference).trim().slice(0, 120), referenceKey: key,
+            payerName: text(b.payerName, 120), note: text(b.note, 1000), receivedAt, reportedAt: new Date(), proofDocumentId: docId,
+            description: `${isRenewal ? 'Renewal' : 'Registration'} payment reported by member (${methodLabel})`,
+          },
+        });
+      });
+    } catch (err) {
+      discard();
+      const target = uniqueTarget(err);
+      if (target && /referenceKey/i.test(target)) throw new ApiError(409, duplicateMessage, 'DUPLICATE_REFERENCE');
+      throw err;
+    }
+
+    const memberName = `${user.firstName} ${user.lastName}`.trim();
+    await logAction({
+      action: 'payment.reported', category: 'payment', userId: user.id, userName: memberName, userEmail: user.email, userRole: user.role,
+      targetId: paymentId, targetType: 'payment', targetName: String(b.reference).trim().slice(0, 120),
+      description: `${memberName} reported a payment of ZMW ${amount.toFixed(2)} (reference ${String(b.reference).trim().slice(0, 120)}) with proof of payment`,
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], metadata: { amount, kind: isRenewal ? 'renewal' : 'registration', proofDocumentId: docId }, severity: 'info',
+    });
+    sendPaymentEmail(user.email, paymentReportedEmail(memberName, amount, String(b.reference).trim()));
+    void notifyFinanceOfReport(memberName, amount, String(b.reference).trim());
+    res.status(201).json({ id: paymentId, status: 'reported' });
+  } catch (err) {
+    discard();
+    sendApiError(res, err);
   }
 });
 
@@ -3042,6 +3208,7 @@ app.post('/api/payments/record', requireFinance, async (req, res) => {
     await auditPayment(req, 'payment.recorded', `Recorded ${kind} payment of ZMW ${amount.toFixed(2)} for ${member.firstName} ${member.lastName} (${result.payment.receiptNumber})`,
       { id: paymentId, name: result.payment.receiptNumber || paymentId },
       { kind, amount, reference: String(b.reference).trim(), receivedAt: receivedAt.toISOString(), membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
+    sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber }));
     res.status(201).json({ payment: result.payment, membershipHeld: !!result.applied?.held, overpaidBy: verdict.overpaidBy });
   } catch (err) {
     sendApiError(res, err);
@@ -3059,6 +3226,7 @@ app.post('/api/payments/:id/confirm', requireFinance, async (req, res) => {
     const result = await withReceiptRetry((tx) => confirmInTx(tx, req.params.id, actor.id, due));
     if (!result.already) {
       await activateMembershipCertificate(pre.userId, result.applied?.endDate ?? null);
+      sendPaymentEmail(result.payment.user.email, paymentConfirmedEmail(`${result.payment.user.firstName} ${result.payment.user.lastName}`.trim(), result.payment.amount, result.payment.receiptNumber || '', { renewal: result.payment.kind === 'renewal', held: !!result.applied?.held, memberNumber: result.payment.user.memberNumber }));
       await auditPayment(req, 'payment.confirmed', `Confirmed payment of ZMW ${result.payment.amount.toFixed(2)} for ${pre.user.firstName} ${pre.user.lastName} (${result.payment.receiptNumber})`,
         { id: pre.id, name: result.payment.receiptNumber || pre.id }, { membershipHeld: !!result.applied?.held, reference: pre.reference });
     }
@@ -3080,7 +3248,8 @@ app.post('/api/payments/:id/reject', requireFinance, async (req, res) => {
       data: { status: 'rejected', rejectedReason: reason, rejectedById: actor.id, rejectedAt: new Date(), referenceKey: null },
     });
     if (done.count === 0) throw new ApiError(409, 'Only a payment that is waiting for confirmation can be marked as not found.');
-    const payment = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { user: { select: { firstName: true, lastName: true } } } });
+    const payment = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { user: { select: { firstName: true, lastName: true, email: true } } } });
+    if (payment) sendPaymentEmail(payment.user.email, paymentNotFoundEmail(`${payment.user.firstName} ${payment.user.lastName}`.trim(), payment.reference || '', reason));
     await auditPayment(req, 'payment.rejected', `Marked a reported payment as not found for ${payment?.user.firstName} ${payment?.user.lastName}: ${reason}`,
       { id: req.params.id, name: payment?.reference || req.params.id }, { reason, reference: payment?.reference });
     res.json({ payment });

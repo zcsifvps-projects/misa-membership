@@ -11,6 +11,7 @@ import { toast } from '@/components/ui/use-toast';
 import { memberService } from '@/services/memberService';
 import { PaymentSummary, StaffPayment } from '@/types';
 import { RecordPaymentDialog, zmw } from './RecordPaymentDialog';
+import { ProofViewer } from './ProofViewer';
 import { cn } from '@/lib/utils';
 
 interface PaymentsTabProps {
@@ -51,6 +52,7 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
   const [status, setStatus] = useState('all');
   const [kind, setKind] = useState('all');
   const [recordOpen, setRecordOpen] = useState(false);
+  const [proofTarget, setProofTarget] = useState<StaffPayment | null>(null);
   const [rejectTarget, setRejectTarget] = useState<StaffPayment | null>(null);
   const [cancelTarget, setCancelTarget] = useState<StaffPayment | null>(null);
   const [reason, setReason] = useState('');
@@ -204,11 +206,17 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
                       <p className="break-words text-xs text-misa-muted [overflow-wrap:anywhere]">Reference <span className="font-mono">{p.reference || '—'}</span> · paid {fmtDate(p.receivedAt)} · reported {fmtDate(p.reportedAt || p.createdAt)}</p>
                     </div>
                     {isFinance ? (
-                      <div className="flex shrink-0 gap-2">
+                      <div className="flex shrink-0 flex-wrap gap-2">
+                        {p.proofDocumentId && <Button size="sm" variant="outline" onClick={() => setProofTarget(p)}>View proof</Button>}
                         <Button size="sm" onClick={() => confirm(p)} disabled={busyId === p.id}>{busyId === p.id ? 'Confirming…' : 'Confirm'}</Button>
                         <Button size="sm" variant="outline" onClick={() => { setReason(''); setRejectTarget(p); }} disabled={busyId === p.id}>Can’t find it</Button>
                       </div>
-                    ) : <span className="text-xs text-misa-muted">Finance will confirm</span>}
+                    ) : (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {p.proofDocumentId && <Button size="sm" variant="outline" onClick={() => setProofTarget(p)}>View proof</Button>}
+                        <span className="text-xs text-misa-muted">Finance will confirm</span>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -269,6 +277,7 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
                         <td className={cn('whitespace-nowrap py-3 pr-4 font-mono text-xs', strike)}>{p.receiptNumber || '—'}</td>
                         <td className="py-3 pr-4">
                           <StatusPill status={p.status} />
+                          {p.proofDocumentId && <Button size="sm" variant="ghost" className="-ml-2 mt-1 block h-7 px-2 text-xs text-misa-blue" onClick={() => setProofTarget(p)}>View proof</Button>}
                           {cancelled && <p className="mt-1 max-w-[16rem] text-xs text-misa-muted">By {p.cancelledByName || 'an administrator'} on {fmtDate(p.cancelledAt)}: {p.cancelReason}</p>}
                           {p.status === 'rejected' && p.rejectedReason && <p className="mt-1 max-w-[16rem] text-xs text-misa-muted">{p.rejectedReason}</p>}
                           {!isFinance && !cancelled && (
@@ -284,6 +293,8 @@ export const PaymentsTab = ({ role, onChanged }: PaymentsTabProps) => {
           )}
         </CardContent>
       </Card>
+
+      <ProofViewer docId={proofTarget?.proofDocumentId ?? null} mimeType={proofTarget?.proofMimeType} onClose={() => setProofTarget(null)} />
 
       {isFinance && <RecordPaymentDialog open={recordOpen} onOpenChange={setRecordOpen} onRecorded={changed} />}
 

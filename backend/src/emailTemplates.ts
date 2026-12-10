@@ -81,6 +81,62 @@ export const paymentReceiptEmail = (name: string, tier: string, amount: number, 
   ),
 });
 
+// ── Manual (direct) payments ──
+const zmwText = (n: number) => `ZMW ${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export const paymentReportedEmail = (name: string, amount: number, reference: string) => ({
+  subject: 'We received your payment report — MISA Zambia',
+  html: shell(
+    'Payment report received',
+    `<p>Dear ${esc(name)},</p>
+     <p>Thank you. We have received your report of a payment of <strong>${esc(zmwText(amount))}</strong> (reference <strong>${esc(reference)}</strong>) together with your proof of payment.</p>
+     <p>Our finance team will check it against MISA's records and confirm it. You will get another email as soon as it is confirmed, and you can follow its status on your Subscription page.</p>`,
+    { label: 'View my payments', url: `${APP_URL}/dashboard?tab=subscription` }
+  ),
+});
+
+export const paymentConfirmedEmail = (name: string, amount: number, receiptNumber: string, opts: { renewal: boolean; held: boolean; memberNumber?: string | null }) => ({
+  subject: opts.held ? `Payment confirmed (${receiptNumber}) — MISA Zambia` : opts.renewal ? `Renewal confirmed (${receiptNumber}) — MISA Zambia` : `Payment confirmed (${receiptNumber}) — your MISA Zambia membership is active`,
+  html: shell(
+    'Payment confirmed',
+    `<p>Dear ${esc(name)},</p>
+     <p>We have confirmed your payment of <strong>${esc(zmwText(amount))}</strong>.</p>
+     <table style="width:100%;font-size:14px;margin:16px 0;border-collapse:collapse;">
+       <tr><td style="padding:6px 0;color:#6b7280;">Receipt number</td><td style="padding:6px 0;text-align:right;font-weight:bold;">${esc(receiptNumber)}</td></tr>
+       ${opts.memberNumber ? `<tr><td style="padding:6px 0;color:#6b7280;">Member ID</td><td style="padding:6px 0;text-align:right;font-weight:bold;color:#1e3a8a;">${esc(opts.memberNumber)}</td></tr>` : ''}
+     </table>
+     ${opts.held
+       ? '<p>Your membership will start as soon as your application has been approved. We will email you when that happens.</p>'
+       : opts.renewal
+         ? '<p>Your membership has been <strong>renewed</strong>. Your updated certificate is available on your dashboard.</p>'
+         : '<p>Your membership is now <strong>active</strong>. You can download your official membership certificate from your dashboard.</p>'}`,
+    { label: 'View my certificate', url: `${APP_URL}/dashboard` }
+  ),
+});
+
+export const paymentNotFoundEmail = (name: string, reference: string, note: string) => ({
+  subject: 'We could not find your payment — MISA Zambia',
+  html: shell(
+    'We could not find your payment',
+    `<p>Dear ${esc(name)},</p>
+     <p>Our finance team could not match your payment (reference <strong>${esc(reference)}</strong>) with MISA's records.</p>
+     <p style="background:#fffbeb;border-left:3px solid #d97706;padding:10px 14px;color:#92400e;">${esc(note)}</p>
+     <p>Please check the details and, if you have paid, report the payment again with a clear proof of payment (it must show the amount, the date and the reference number).</p>`,
+    { label: 'Report my payment again', url: `${APP_URL}/dashboard?tab=subscription` }
+  ),
+});
+
+export const financePaymentReportedEmail = (financeName: string, memberName: string, amount: number, reference: string, waiting: number) => ({
+  subject: `Payment reported: ${zmwText(amount)} from ${memberName}`,
+  html: shell(
+    'A member reported a payment',
+    `<p>Hello ${esc(financeName)},</p>
+     <p><strong>${esc(memberName)}</strong> reports a payment of <strong>${esc(zmwText(amount))}</strong> (reference <strong>${esc(reference)}</strong>) and has uploaded proof of payment.</p>
+     <p>${waiting === 1 ? '1 payment is' : `${waiting} payments are`} waiting for confirmation.</p>`,
+    { label: 'Open Payments', url: `${APP_URL}/dashboard?tab=payments` }
+  ),
+});
+
 export const passwordResetEmail = (name: string, resetUrl: string) => ({
   subject: 'Reset your MISA Zambia password',
   html: shell(

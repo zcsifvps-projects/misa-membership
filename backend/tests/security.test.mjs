@@ -162,6 +162,52 @@ test('approval starts a held registration payment', () => {
   assert.match(SOURCE, /activateHeldRegistrationPayment\(memberRecord\.id/);
 });
 
+test('member routes: due and report are for signed-in members; report is rate-limited and takes the file through the hardened upload', () => {
+  const rep = route('POST', '/api/payments/report');
+  assert.ok(rep?.user && !rep.admin && !rep.finance, 'POST /api/payments/report is for signed-in members');
+  const line = SOURCE.split('\n').find((l) => l.startsWith("app.post('/api/payments/report'")) || '';
+  assert.match(line, /reportLimiter/);
+  assert.match(line, /handleDocumentUpload/);
+  assert.ok(route('GET', '/api/payments/due')?.user);
+});
+
+test('reporting a payment: staff refused, mode enforced, proof required and checked, duplicates and below-fee refused', () => {
+  const body = SOURCE.split("app.post('/api/payments/report'")[1]?.slice(0, 6500) ?? '';
+  assert.match(body, /Staff accounts do not report payments/);
+  assert.match(body, /memberReportAllowed/);
+  assert.match(body, /Proof of payment is required/);
+  assert.match(body, /fileLooksLike\(req\.file\.path/);
+  assert.match(body, /DUPLICATE_REFERENCE/);
+  assert.match(body, /AMOUNT_BELOW_FEE/);
+  assert.match(body, /MAX_OPEN_REPORTS/);
+  assert.match(body, /status: 'reported'/);
+  assert.ok(!/activateSubscription|membershipStatus: 'active'/.test(body), 'a report must never activate anything');
+  assert.match(body, /requester\.id/, 'the member is always taken from the verified token');
+});
+
+test('payment proofs: only finance/admin/owner can open them; finance only proofs attached to a payment; never ID documents', () => {
+  assert.match(SOURCE, /requester\.role === 'finance' && proofIds\.has\(d\.id\)/);
+  assert.match(SOURCE, /who\.role === 'finance' && owner\?\.type === 'payment_proof'/);
+  assert.match(SOURCE, /proofDocumentId: req\.params\.id/);
+  assert.match(SOURCE, /String\(type\) === 'payment_proof'/, 'the generic upload route must refuse the proof type');
+  assert.match(SOURCE, /type: \{ not: 'payment_proof' \}/, 'proofs stay out of the KYC document list');
+});
+
+test('members never receive internal payment fields', () => {
+  const block = (SOURCE.split('Members see their own payments, without internal fields')[1] ?? '').split('})));')[0];
+  assert.ok(block.length > 100, 'could not find the member payment mapping');
+  for (const secret of ['recordedById', 'confirmedById', 'referenceKey', 'note:', 'cancelReason', 'proofDocumentId', 'feeDue']) {
+    assert.ok(!block.includes(secret), `${secret} must not be sent to members`);
+  }
+});
+
+test('members and finance are emailed on report, confirmation and "not found"', () => {
+  for (const fn of ['paymentReportedEmail(', 'paymentConfirmedEmail(', 'paymentNotFoundEmail(', 'financePaymentReportedEmail(']) {
+    assert.ok(SOURCE.includes(fn), `${fn} must be used`);
+  }
+  assert.match(SOURCE, /financeNotifiedAt/);
+});
+
 test('finance and admin staff accounts are never counted as members', () => {
   assert.match(SOURCE, /role: \{ notIn: \['admin', 'finance'\] \}/);
   assert.ok(!/role: \{ not: 'admin' \}/.test(SOURCE), "no query may use role: { not: 'admin' } (finance would count as a member)");

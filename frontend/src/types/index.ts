@@ -303,6 +303,12 @@ export interface Payment {
   currency: string;
   status: 'pending' | 'completed' | 'failed' | 'refunded' | 'reported' | 'rejected' | 'cancelled';
   paymentMethod: string;
+  source?: 'online' | 'manual';
+  kind?: 'registration' | 'renewal' | null;
+  reference?: string | null;
+  receiptNumber?: string | null;
+  rejectedReason?: string | null;
+  receivedAt?: string | null;
   transactionId?: string;
   createdAt: string;
   description: string;
@@ -327,6 +333,8 @@ export interface StaffPayment {
   createdAt: string;
   reportedAt?: string | null;
   receiptNumber?: string | null;
+  proofDocumentId?: string | null;
+  proofMimeType?: string | null;
   feeDue?: number | null;
   overpaidBy?: number | null;
   rejectedReason?: string | null;
@@ -337,6 +345,18 @@ export interface StaffPayment {
   rejectedByName?: string | null;
   cancelledByName?: string | null;
   user?: { firstName?: string; lastName?: string; email?: string; memberNumber?: string | null } | null;
+}
+
+export interface PaymentsModeInfo {
+  mode: 'manual' | 'online' | 'both';
+  rules: { primePayAllowed: boolean; memberReportAllowed: boolean; financeRecordAllowed: boolean; financeReviewAllowed: boolean };
+  instructions: string;
+  primePayConfigured?: boolean;
+}
+
+export interface PaymentDue {
+  amountDue: number | null; kind: 'registration' | 'renewal'; isAssociate: boolean; membershipTier: string | null;
+  memberNumber: string | null; canReport: boolean; openReports: number; maxOpenReports: number;
 }
 
 export interface PaymentSummary { monthTotal: number; monthCount: number; waiting: number; totalReceived: number; totalCount: number }

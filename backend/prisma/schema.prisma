@@ -47,11 +47,34 @@ model payment {
   billingPeriod  String?
   tier           String?
 
+  // ── Manual (direct) payments. All additive: old PrimePay rows keep working untouched (source defaults to "online").
+  source         String    @default("online")   // online (PrimePay) | manual
+  kind           String?                        // registration | renewal
+  reference      String?                        // what the member/finance typed (bank or mobile-money reference)
+  referenceKey   String?   @unique              // normalised reference; NULL when cancelled, so the reference is free again
+  payerName      String?
+  receivedAt     DateTime?                      // day the money arrived (may be in the past when back-filling)
+  methodDetail   String?                        // e.g. bank transfer, MTN, Airtel, cash at the office
+  note           String?   @db.Text
+  proofDocumentId String?
+  feeDue         Float?                         // fee computed on the server when the payment was recorded/confirmed
+  overpaidBy     Float?
+  reportedAt     DateTime?                      // member tapped "I've paid"
+  recordedById   String?
+  confirmedById  String?
+  confirmedAt    DateTime?
+  rejectedReason String?   @db.Text
+  cancelledById  String?
+  cancelledAt    DateTime?
+  cancelReason   String?   @db.Text
+  receiptNumber  String?   @unique              // RCT-YYYY-NNNN
+
   user           user      @relation(fields: [userId], references: [id])
   subscription   subscription? @relation(fields: [subscriptionId], references: [id])
 
   @@index([subscriptionId], map: "Payment_subscriptionId_fkey")
   @@index([userId], map: "Payment_userId_fkey")
+  @@index([source, status])
 }
 
 model registrationapplication {

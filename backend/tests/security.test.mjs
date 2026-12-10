@@ -20,7 +20,9 @@ const routes = [...SOURCE.matchAll(ROUTE_RE)].map((m) => ({
   method: m[1].toUpperCase(),
   path: m[2].replace(/[\[\]']/g, '').split(',')[0].trim(),
   admin: /requireAdmin/.test(m[3]),
-  user: /authenticateToken/.test(m[3]),
+  user: /authenticateToken|requireFinance|requireStaff/.test(m[3]),
+  finance: /requireFinance/.test(m[3]),
+  staff: /requireStaff/.test(m[3]),
 }));
 
 // Routes that are allowed to be reachable without a login token. Adding to this list is a security decision.
@@ -44,6 +46,56 @@ test('every route requires a login unless it is on the explicit public list', ()
 test('the public list contains no stale entries', () => {
   const have = new Set(routes.map((r) => `${r.method} ${r.path}`));
   assert.deepEqual([...PUBLIC].filter((p) => !have.has(p)), []);
+});
+
+// ── Payments: finance role, payment mode ──────────────────────────────────────────────────────────
+const fnBody = (name) => SOURCE.match(new RegExp(`const ${name} = [\\s\\S]*?\\n\\};`))?.[0] ?? '';
+
+test('finance middleware: requireFinance lets ONLY finance in (admins are refused: segregation of duties)', () => {
+  const body = fnBody('requireFinance');
+  assert.match(body, /role !== 'finance'/);
+  assert.ok(!/'admin'/.test(body), 'requireFinance must not accept admin');
+});
+
+test('staff middleware accepts exactly admin and finance, and admin keeps the network allow-list', () => {
+  const body = fnBody('requireStaff');
+  assert.match(body, /role !== 'admin' && role !== 'finance'/);
+  assert.match(body, /adminNetworkAllowed/);
+});
+
+test('requireAdmin stays admin-only, so finance gets 403 on every existing admin route', () => {
+  assert.match(fnBody('requireAdmin'), /role !== 'admin'/);
+});
+
+test('the payment mode can only be changed by an admin, and it is audited', () => {
+  const r = routes.find((x) => x.method === 'PUT' && x.path === '/api/config/payments');
+  assert.ok(r?.admin, 'PUT /api/config/payments must use requireAdmin');
+  assert.match(SOURCE, /config\.payments\.mode_changed/);
+  assert.match(SOURCE, /PRIMEPAY_NOT_CONFIGURED/, 'online/both must be refused when PrimePay is not configured');
+  const g = routes.find((x) => x.method === 'GET' && x.path === '/api/payments/mode');
+  assert.ok(g?.user && !g.admin, 'GET /api/payments/mode is for any signed-in user');
+});
+
+test('PrimePay initiate/status/card routes are refused when the mode is manual', () => {
+  for (const [m, p] of [['POST', '/api/payments/mobile-money/initiate'], ['GET', '/api/payments/mobile-money/status'], ['POST', '/api/payments/initiate-card']]) {
+    const line = SOURCE.split('\n').find((l) => l.startsWith(`app.${m.toLowerCase()}('${p}'`)) || '';
+    assert.match(line, /requirePrimePayMode/, `${m} ${p} must use requirePrimePayMode`);
+  }
+});
+
+test('PrimePay callbacks check credentials first, then ignore the payload in manual mode', () => {
+  for (const p of ['/api/payments/mobile-money/callback', '/api/payments/card/callback']) {
+    const body = SOURCE.split(`app.post('${p}'`)[1]?.slice(0, 700) ?? '';
+    const auth = body.indexOf('callbackAuthorised');
+    const mode = body.indexOf('primePayAllowed');
+    assert.ok(auth > -1 && mode > auth, `${p}: credentials must be checked before the mode`);
+    assert.match(body, /ignored: true/);
+  }
+});
+
+test('finance and admin staff accounts are never counted as members', () => {
+  assert.match(SOURCE, /role: \{ notIn: \['admin', 'finance'\] \}/);
+  assert.ok(!/role: \{ not: 'admin' \}/.test(SOURCE), "no query may use role: { not: 'admin' } (finance would count as a member)");
 });
 
 test('creating members is admin-only and cannot set a role', () => {

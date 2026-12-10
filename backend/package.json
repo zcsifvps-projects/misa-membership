@@ -18,7 +18,7 @@
     "seed:cert": "ts-node src/seedCertConfig.ts",
     "set-admin-password": "ts-node src/setAdminPassword.ts",
     "decrypt-backup": "ts-node src/decryptBackup.ts",
-    "test:unit": "node --require ts-node/register --test tests/totp.test.ts",
+    "test:unit": "node --require ts-node/register --test tests/totp.test.ts tests/paymentRules.test.ts",
     "reset-2fa": "ts-node src/resetTwoFactor.ts"
   },
   "prisma": {

@@ -3,6 +3,8 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
+import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode } from './paymentRules';
+import { screenIndividualApplicant } from './eligibility';
 import https from 'https';
 import { randomUUID as uuidv4 } from 'crypto';
 import path from 'path';
@@ -219,6 +221,35 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
   });
 };
 
+
+// Finance records and confirms money; it is deliberately NOT an admin. Only finance passes this one.
+const requireFinance = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+  authenticateToken(req, res, () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if ((req as any).user?.role !== 'finance') {
+      res.status(403).json({ error: 'Finance access required' });
+      return;
+    }
+    next();
+  });
+};
+
+// Admin or finance (for read-only payment views). Admins still pass the optional network allow-list.
+const requireStaff = (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+  authenticateToken(req, res, () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const role = (req as any).user?.role;
+    if (role !== 'admin' && role !== 'finance') {
+      res.status(403).json({ error: 'Staff access required' });
+      return;
+    }
+    if (role === 'admin' && !adminNetworkAllowed(req)) {
+      res.status(403).json({ error: 'Admin access is not allowed from this network.' });
+      return;
+    }
+    next();
+  });
+};
 
 // ─── Set-password / invite helpers ───────────────────────────────────────────
 // Members added by an admin have no password. They get an emailed link (24h) to create one.
@@ -1093,6 +1124,45 @@ const assertPrimePayConfigured = () => {
   }
 };
 
+// ─── How members pay (manual / online / both) ────────────────────────────────────────────────────
+// Stored in systemconfig. Default is manual. The mode is read from the database on every request, so a switch
+// takes effect at once and the rules below are enforced on the server, not only hidden in the interface.
+const PAYMENTS_MODE_KEY = 'payments_mode';
+const PAYMENT_INSTRUCTIONS_KEY = 'payment_instructions';
+const MAX_INSTRUCTIONS_LENGTH = 4000;
+
+// True only when the PrimePay API key AND the callback credentials are present. The values are never exposed.
+const primePayConfigured = (): boolean =>
+  !!PRIMEPAY_API_KEY && !!PRIMEPAY_CALLBACK_USERNAME && !!PRIMEPAY_CALLBACK_PASSWORD;
+
+const getPaymentsMode = async (): Promise<PaymentMode> => {
+  const row = await prisma.systemconfig.findUnique({ where: { key: PAYMENTS_MODE_KEY } });
+  return row ? normalisePaymentMode(row.value) : DEFAULT_PAYMENT_MODE;
+};
+
+const setSystemConfig = async (key: string, value: string, updatedBy: string | null) => {
+  await prisma.systemconfig.upsert({
+    where: { key },
+    update: { value, updatedBy },
+    create: { id: uuidv4(), key, value, updatedAt: new Date(), updatedBy },
+  });
+};
+
+const ONLINE_DISABLED_MESSAGE = 'Online payments are switched off. Please pay MISA directly using the payment instructions on the Subscription page.';
+
+// PrimePay routes (initiate / status / card): refused with 409 unless the mode allows online payments.
+const requirePrimePayMode = async (_req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> => {
+  try {
+    if (!modeRules(await getPaymentsMode()).primePayAllowed) {
+      res.status(409).json({ error: ONLINE_DISABLED_MESSAGE, code: 'ONLINE_PAYMENTS_OFF' });
+      return;
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+};
+
 // Users & Members API
 // Toggle associate status (admin) — associate members pay half the category fee
 app.patch('/api/members/:id/associate', requireAdmin, async (req, res) => {
@@ -1143,13 +1213,13 @@ const withValidity = async (users: any[]) => {
 
 // Who counts as a member. Role, account status and membership are separate things:
 //  - role 'member' / 'guest' accounts are members (their row IS their membership record);
-//  - an administrator is listed and counted ONLY when they also hold a genuine membership, meaning a
-//    member number, a subscription or an approved application linked to the account.
+//  - an administrator or finance account is listed and counted ONLY when it also holds a genuine membership,
+//    meaning a member number, a subscription or an approved application linked to the account.
 // The member directory, Recent Members and every dashboard statistic share this one definition so the
 // numbers on the KPI cards always match the lists they link to.
 const memberWhere: Prisma.userWhereInput = {
   OR: [
-    { role: { not: 'admin' } },
+    { role: { notIn: ['admin', 'finance'] } },
     { memberNumber: { not: null } },
     { subscriptions: { some: {} } },
     { applications: { some: { status: 'approved' } } },
@@ -1656,23 +1726,8 @@ app.post('/api/applications', authenticateToken, async (req, res) => {
 
     // Check individual compliance
     if (membershipCategory === 'individual') {
-      const jobTitleLower = (jobTitle || '').toLowerCase();
-      const employerLower = (currentEmployer || '').toLowerCase();
-
-      const restrictedOccupations = ['politician', 'member of parliament', 'mp', 'senator', 'minister', 'government official', 'police', 'military', 'armed forces', 'secret service'];
-      if (restrictedOccupations.some(occ => jobTitleLower.includes(occ))) {
-        violations.push({
-          code: 'RESTRICTED_OCCUPATION',
-          message: 'Individuals in government, military, or law enforcement positions cannot register.'
-        });
-      }
-
-      if (['police', 'military', 'armed forces', 'government', 'secret service'].some(kw => employerLower.includes(kw))) {
-        violations.push({
-          code: 'GOVERNMENT_EMPLOYEE',
-          message: 'Employees of government, military, or security services cannot register.'
-        });
-      }
+      // Whole words only (see eligibility.ts): "mp" no longer blocks "Computer Technician" or "Campaign Manager".
+      violations.push(...screenIndividualApplicant(jobTitle, currentEmployer));
 
       // Student membership requires school endorsement
       if (membershipTier === 'student') {
@@ -2278,7 +2333,7 @@ app.get('/api/analytics/recent-activity', requireAdmin, async (req, res) => {
 
     const [recentMembers, recentPayments, recentApplications] = await Promise.all([
       prisma.user.findMany({
-        where: { role: { not: 'admin' } },
+        where: { role: { notIn: ['admin', 'finance'] } },
         select: { id: true, firstName: true, lastName: true, createdAt: true },
         orderBy: { createdAt: 'desc' },
         take: limit
@@ -2668,6 +2723,86 @@ app.post('/api/subscriptions/activate-from-payment', authenticateToken, async (r
   }
 });
 
+app.get('/api/payments/mode', authenticateToken, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const requester = (req as any).user;
+    const [mode, instructionsRow] = await Promise.all([
+      getPaymentsMode(),
+      prisma.systemconfig.findUnique({ where: { key: PAYMENT_INSTRUCTIONS_KEY } }),
+    ]);
+    res.json({
+      mode,
+      rules: modeRules(mode),
+      instructions: instructionsRow?.value || '',
+      // Only the administrator needs to know whether PrimePay is set up on the server (never the values).
+      ...(requester?.role === 'admin' ? { primePayConfigured: primePayConfigured() } : {}),
+    });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
+// Admin only: choose the payment method and edit the payment instructions. Changing the mode needs a reason
+// and is written to the audit log. Switching never touches existing payments.
+app.put('/api/config/payments', requireAdmin, async (req, res) => {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const actor = (req as any).user;
+    const { mode, instructions, reason } = (req.body || {}) as { mode?: unknown; instructions?: unknown; reason?: unknown };
+    if (mode === undefined && instructions === undefined) {
+      return res.status(400).json({ error: 'Nothing to change.' });
+    }
+
+    let newMode: PaymentMode | null = null;
+    if (mode !== undefined) {
+      if (typeof mode !== 'string' || !(PAYMENT_MODES as readonly string[]).includes(mode)) {
+        return res.status(400).json({ error: 'Payment mode must be manual, online or both.' });
+      }
+      newMode = mode as PaymentMode;
+    }
+    if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > MAX_INSTRUCTIONS_LENGTH)) {
+      return res.status(400).json({ error: `Payment instructions must be text of at most ${MAX_INSTRUCTIONS_LENGTH} characters.` });
+    }
+
+    const currentMode = await getPaymentsMode();
+    const modeChanges = newMode !== null && newMode !== currentMode;
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+    if (modeChanges) {
+      if (cleanReason.length < 5 || cleanReason.length > 500) {
+        return res.status(400).json({ error: 'Please give a reason (5 to 500 characters) for changing how members pay.' });
+      }
+      if (newMode !== 'manual' && !primePayConfigured()) {
+        return res.status(409).json({ error: 'PrimePay is not set up on the server (API key and callback credentials). Online payments cannot be switched on yet.', code: 'PRIMEPAY_NOT_CONFIGURED' });
+      }
+    }
+
+    const account = await prisma.user.findUnique({ where: { id: actor.id }, select: { firstName: true, lastName: true } });
+    const actorName = [account?.firstName, account?.lastName].filter(Boolean).join(' ') || 'Administrator';
+    const audit = (action: string, description: string, metadata: Record<string, unknown>, severity = 'info') => logAction({
+      action, category: 'system', userId: actor.id, userName: actorName, userEmail: actor.email, userRole: 'admin',
+      description, ipAddress: req.ip, userAgent: req.headers['user-agent'], metadata, severity,
+    });
+
+    if (modeChanges && newMode) {
+      await setSystemConfig(PAYMENTS_MODE_KEY, newMode, actor.id);
+      await audit('config.payments.mode_changed', `Payment method changed from ${currentMode} to ${newMode}. Reason: ${cleanReason}`, { from: currentMode, to: newMode, reason: cleanReason }, 'warning');
+    }
+    if (typeof instructions === 'string') {
+      const previous = await prisma.systemconfig.findUnique({ where: { key: PAYMENT_INSTRUCTIONS_KEY } });
+      if ((previous?.value || '') !== instructions) {
+        await setSystemConfig(PAYMENT_INSTRUCTIONS_KEY, instructions, actor.id);
+        await audit('config.payments.instructions_updated', 'Payment instructions updated', { length: instructions.length });
+      }
+    }
+
+    const [finalMode, instructionsRow] = await Promise.all([getPaymentsMode(), prisma.systemconfig.findUnique({ where: { key: PAYMENT_INSTRUCTIONS_KEY } })]);
+    res.json({ mode: finalMode, rules: modeRules(finalMode), instructions: instructionsRow?.value || '', primePayConfigured: primePayConfigured() });
+  } catch (err) {
+    res.status(500).json({ error: publicError(err) });
+  }
+});
+
 app.get('/api/payments', authenticateToken, async (req, res) => {
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2721,7 +2856,7 @@ const describePaymentFailure = (raw?: string): string => {
   return raw && raw.trim() ? `The payment was not completed: ${raw.trim()}` : 'The payment was not completed. Please try again.';
 };
 
-app.post('/api/payments/mobile-money/initiate', authenticateToken, paymentLimiter, async (req, res) => {
+app.post('/api/payments/mobile-money/initiate', authenticateToken, requirePrimePayMode, paymentLimiter, async (req, res) => {
   try {
     const { userId, amount, accountNumber, currency = 'ZMW', narration, email, tier, billingPeriod } = req.body as {
       userId: string; amount: number; accountNumber: string; currency?: string;
@@ -2818,7 +2953,7 @@ app.post('/api/payments/mobile-money/initiate', authenticateToken, paymentLimite
   }
 });
 
-app.get('/api/payments/mobile-money/status', authenticateToken, async (req, res) => {
+app.get('/api/payments/mobile-money/status', authenticateToken, requirePrimePayMode, async (req, res) => {
   try {
     const { referenceId } = req.query;
     if (!referenceId) return res.status(400).json({ error: 'referenceId is required' });
@@ -2871,6 +3006,10 @@ app.post('/api/payments/mobile-money/callback', async (req, res) => {
     if (!callbackAuthorised(data)) {
       return res.status(401).json({ error: 'Invalid callback credentials' });
     }
+    // Manual mode: acknowledge so PrimePay stops retrying, but change nothing.
+    if (!modeRules(await getPaymentsMode()).primePayAllowed) {
+      return res.json({ received: true, ignored: true });
+    }
     const externalRef = data.order_id;
     if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
 
@@ -2908,7 +3047,7 @@ app.post('/api/payments/mobile-money/callback', async (req, res) => {
 
 // ─── PrimePay Card Payments ─────────────────────────────────────────────────
 
-app.post('/api/payments/initiate-card', authenticateToken, paymentLimiter, async (req, res) => {
+app.post('/api/payments/initiate-card', authenticateToken, requirePrimePayMode, paymentLimiter, async (req, res) => {
   if (process.env.ENABLE_CARD_PAYMENTS !== 'true') {
     return res.status(410).json({ error: 'Card payments are not enabled. Please pay with mobile money.' });
   }
@@ -3011,6 +3150,9 @@ app.post('/api/payments/card/callback', async (req, res) => {
     if (!callbackAuthorised(data)) {
       return res.status(401).json({ error: 'Invalid callback credentials' });
     }
+    if (!modeRules(await getPaymentsMode()).primePayAllowed) {
+      return res.json({ received: true, ignored: true });
+    }
     const externalRef = data.order_id;
     if (!externalRef) return res.status(400).json({ error: 'Missing order_id' });
 
@@ -3048,6 +3190,9 @@ app.post('/api/payments/card/callback', async (req, res) => {
 // Handle redirect back from PrimePay card payment page
 app.get('/api/payments/card/return', async (req, res) => {
   try {
+    if (!modeRules(await getPaymentsMode()).primePayAllowed) {
+      return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&error=online_payments_off`);
+    }
     const { external_ref, status } = req.query;
     if (!external_ref) {
       return res.redirect(`${APP_BASE_URL}/dashboard?tab=subscription&error=missing_ref`);

@@ -31,6 +31,7 @@ const Section = ({ title, children }: { title: string; children: React.ReactNode
 );
 
 import { PaymentMethodCard } from './PaymentMethodCard';
+import { PaymentAccountsCard } from '@/components/payments/PaymentAccountsCard';
 
 export const SettingsTab = () => {
   const [config, setConfig] = useState<CertConfig>(DEFAULTS);
@@ -111,6 +112,7 @@ export const SettingsTab = () => {
       </Section>
       <Section title="Payments">
         <PaymentMethodCard />
+        <PaymentAccountsCard />
         <FinancialSettingsCard />
       </Section>
       <Section title="Certificate">

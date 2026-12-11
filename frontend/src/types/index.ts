@@ -315,6 +315,11 @@ export interface Payment {
   transactionId?: string;
   createdAt: string;
   description: string;
+  /** Bank or network, e.g. "Zanaco" or "Airtel Money". */
+  methodDetail?: string | null;
+  reportedAt?: string | null;
+  confirmedAt?: string | null;
+  rejectedAt?: string | null;
 }
 
 /** A payment as staff (admin or finance) see it in the Payments tab. */
@@ -363,7 +368,30 @@ export interface PaymentDue {
   /** End of the latest membership (null = never had one). Renewal opens renewalWindowDays before it; no grace period. */
   membershipEndDate?: string | null; renewalOpensAt?: string | null; renewalOpen?: boolean; membershipExpired?: boolean;
   daysLeft?: number | null; renewalWindowDays?: number;
+  /** Decided on the server. Membership and payment status are separate (an expired membership can have a payment waiting). */
+  membershipState?: MembershipState; paymentState?: PaymentState; paymentStateId?: string | null;
+  /** What to write as the payment reference: the member number, or MISA-XXXXXXXX before there is one. */
+  paymentReference?: string;
+  /** End date once a payment made today is confirmed. */
+  proposedEndDate?: string;
+  applicationApproved?: boolean;
 }
+
+export type MembershipState = 'new' | 'active' | 'renewal_due' | 'expired';
+export type PaymentState = 'not_submitted' | 'pending' | 'approved' | 'rejected';
+
+/** Settings → Payments: where members send money. The method type is stored apart from the recipient. */
+export type PaymentAccountType = 'bank' | 'airtel_money' | 'mtn_momo' | 'zamtel_kwacha' | 'other';
+/** What members see (enabled methods only). */
+export interface PaymentAccountPublic {
+  id: string; type: PaymentAccountType; label: string; bankName: string; branch: string;
+  accountName: string; accountNumber: string; note: string; logoUrl: string | null;
+}
+/** What admins edit. `label` is only used for type "other"; `displayLabel` is what members see. */
+export interface PaymentAccountAdmin extends Omit<PaymentAccountPublic, 'label'> {
+  label: string; displayLabel: string; enabled: boolean; logoVersion: string | null; updatedAt: string;
+}
+export type PaymentAccountInput = Partial<Pick<PaymentAccountAdmin, 'type' | 'enabled' | 'label' | 'bankName' | 'branch' | 'accountName' | 'accountNumber' | 'note'>>;
 
 export interface PaymentSummary { monthTotal: number; monthCount: number; waiting: number; totalReceived: number; totalCount: number }
 

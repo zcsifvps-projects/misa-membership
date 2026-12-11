@@ -136,7 +136,7 @@ export const RecordPaymentDialog = ({ open, onOpenChange, onRecorded }: Props) =
             ) : (
               <div className="relative">
                 <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-misa-muted" />
-                <Input id="rp-search" autoComplete="off" className="pl-9" placeholder="Search by name, email or member number" value={query} onChange={(e) => setQuery(e.target.value)} />
+                <Input id="rp-search" autoComplete="off" className="pl-9" placeholder="Name, e-mail, member number or MISA- reference" value={query} onChange={(e) => setQuery(e.target.value)} />
                 {query.trim().length >= 2 && (
                   <div className="mt-2 rounded-lg border border-misa-line bg-white" role="listbox" aria-label="Matching members">
                     {searching && <p className="p-3 text-sm text-misa-muted">Searching…</p>}

@@ -56,7 +56,7 @@ export const PaymentMethodCard = () => {
     try {
       const updated = await memberService.updatePaymentsMode({ instructions });
       setInfo(updated);
-      toast({ title: 'Payment details saved' });
+      toast({ title: 'Notes saved' });
     } catch (e) {
       toast({ title: 'Not saved', description: e instanceof Error ? e.message : 'Try again.', variant: 'destructive' });
     } finally {
@@ -102,11 +102,11 @@ export const PaymentMethodCard = () => {
             </fieldset>
 
             <div className="space-y-2">
-              <Label htmlFor="pay-instructions">Payment details shown to members</Label>
-              <Textarea id="pay-instructions" rows={7} maxLength={4000} value={instructions} onChange={(e) => setInstructions(e.target.value)}
-                placeholder={'Bank: …\nAccount name: …\nAccount number: …\nMobile money: MTN … / Airtel …\nReference: write your member number'} aria-describedby="pay-instructions-hint" />
-              <p id="pay-instructions-hint" className="text-xs text-misa-muted">Plain text. Include the bank name, account name and number, mobile-money numbers, and how to write the reference (members are told to use their member number).</p>
-              <Button onClick={saveInstructions} disabled={savingInstructions || instructions === info.instructions}>{savingInstructions ? 'Saving…' : 'Save payment details'}</Button>
+              <Label htmlFor="pay-instructions">Extra notes for members (optional)</Label>
+              <Textarea id="pay-instructions" rows={3} maxLength={4000} value={instructions} onChange={(e) => setInstructions(e.target.value)}
+                placeholder="e.g. Cash is accepted at the MISA office, Monday to Friday, 08:00 to 16:00." aria-describedby="pay-instructions-hint" />
+              <p id="pay-instructions-hint" className="text-xs text-misa-muted">Shown under the payment methods. Bank accounts and mobile-money numbers go in “Where members pay” below; members are given their payment reference automatically.</p>
+              <Button onClick={saveInstructions} disabled={savingInstructions || instructions === info.instructions}>{savingInstructions ? 'Saving…' : 'Save notes'}</Button>
             </div>
           </>
         )}

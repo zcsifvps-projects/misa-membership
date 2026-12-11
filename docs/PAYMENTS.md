@@ -30,7 +30,34 @@ members. Every record, confirm, reject, cancel, mode change and finance-account 
 
 - Online / Both are refused unless the PrimePay API key **and** callback credentials are in `backend/.env`.
 - Changing the mode needs a reason (audit log). It never changes existing payments.
-- The payment details members see (bank, account number, mobile-money numbers) are typed in the same card.
+- The free-text box in that card is now only **extra notes** shown under the payment methods (e.g. office hours for cash).
+
+## Where members pay (Settings → Payments, "Where members pay")
+
+Bank accounts and mobile-money numbers are **not** typed as free text any more. Each payment method is stored on its own
+(`backend/src/paymentAccounts.ts`, `systemconfig` key `payment_accounts`, logos in `payment_logo:<id>`; no schema change):
+
+- The **type** (Bank transfer, Airtel Money, MTN MoMo, Zamtel Kwacha, Other) is kept apart from the recipient's name and number.
+- Admins add, edit, reorder, switch on/off and remove methods, and upload a logo (PNG/JPG/WebP, resized in the browser to
+  ≤ 256 px and ≤ 40 KB; SVG is refused). Members see only switched-on methods, in that order, with Copy buttons.
+- Every change is in the audit log with the old and new name/number (`config.payment_account.*`). Saves take a row lock, so two
+  admins saving at once cannot overwrite each other.
+- A member's report must name one of the switched-on methods; the server fills in the method and bank/network from it (the
+  member cannot type a different account), and the audit row keeps a copy of the account details as they were that day.
+- With no methods set up, members are told to contact MISA and the form falls back to a generic method list.
+
+## The member's Subscription page
+
+One page that follows the member's situation, all decided by the server (`GET /api/payments/due`):
+
+- **Membership state**: `new` (approved, first payment), `renewal_due` (inside the renewal window), `expired`, `active`.
+- **Payment state**, kept separate: `pending` (waiting for finance), `rejected` (finance's reason shown, member submits corrected
+  details; the old one stays in the history), `approved` (verified in the last 30 days, with receipt and certificate link),
+  `not_submitted`.
+- **Payment reference**: the member number, or `MISA-XXXXXXXX` (from the account id) before there is one. Finance can search
+  for either in Record payment.
+- The amount is the fee; paying a different amount needs a reason (stored with the payment). Below the fee is still refused.
+- While a payment is pending, the form is hidden (no duplicate submissions).
 
 ## Money rules (backend/src/paymentRules.ts, unit-tested)
 
@@ -75,7 +102,8 @@ Live, against a LOCAL server only (`npm run dev`, then in another terminal):
 The admin account used must not have two-step sign-in turned on.
 
 Manual checklist (once per deployment):
-1. Member (approved): Subscription shows the fee, your payment details and the form; submit needs a file.
+1. Admin: Settings → Payments → Where members pay: add the bank account, Airtel Money (Austen Kayanda) and MTN MoMo (ZAMBIA MISA) with their numbers and logos.
+   Member (approved): Subscription shows New member, the fee, all three methods, the MISA- reference and the form; submit needs a method, a reference and a file.
 2. Finance: badge shows 1, "Waiting for you" appears, View proof opens, Confirm issues a receipt; the member gets the email and the membership is active.
 3. Member reports again with the same reference: refused. Finance marks one "can't find it": member sees the note and can report again.
 4. Finance records an early renewal: end date = old end date + 1 year.

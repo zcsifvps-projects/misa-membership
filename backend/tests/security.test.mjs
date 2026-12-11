@@ -34,6 +34,7 @@ const PUBLIC = new Set([
   'POST /api/payments/mobile-money/callback',    // PrimePay server-to-server, credentials + provider confirmation
   'POST /api/payments/card/callback',
   'GET /api/payments/card/return',
+  'GET /api/payments/accounts/:id/logo',         // payment-method logos for <img>; only enabled methods, image bytes only
 ]);
 
 test('route inventory was found', () => assert.ok(routes.length > 60, `only found ${routes.length} routes`));
@@ -577,4 +578,30 @@ test('deactivated finance accounts and the two-step policy are enforced on every
   assert.match(auth, /TWO_FACTOR_SETUP_REQUIRED/);
   const deact = SOURCE.split("app.post('/api/finance-accounts/:id/deactivate', requireAdmin")[1]?.split('\n});\n')[0] ?? '';
   assert.match(deact, /tokenValidAfter: new Date\(\)/);
+});
+
+test('payment methods: only admins change them, every change is audited, members see only enabled ones', () => {
+  for (const [m, path] of [['GET', '/api/config/payment-accounts'], ['POST', '/api/config/payment-accounts'], ['PUT', '/api/config/payment-accounts/:id'],
+    ['DELETE', '/api/config/payment-accounts/:id'], ['PUT', '/api/config/payment-accounts/order'], ['PUT', '/api/config/payment-accounts/:id/logo'], ['DELETE', '/api/config/payment-accounts/:id/logo']]) {
+    const r = routes.find((x) => x.method === m && x.path === path);
+    assert.ok(r && r.admin, `${m} ${path} must use requireAdmin`);
+  }
+  for (const action of ['config.payment_account.added', 'config.payment_account.updated', 'config.payment_account.removed', 'config.payment_account.logo']) {
+    assert.ok(SOURCE.includes(`'${action}'`), `${action} must be audited`);
+  }
+  const list = SOURCE.split("app.get('/api/payments/accounts', authenticateToken")[1]?.split('\n});\n')[0] ?? '';
+  assert.match(list, /filter\(\(a\) => a\.enabled\)/);
+  const logo = SOURCE.split("app.get('/api/payments/accounts/:id/logo'")[1]?.split('\n});\n')[0] ?? '';
+  assert.match(logo, /a\.enabled/);
+  assert.match(logo, /nosniff/);
+  assert.match(logo, /parseLogo/);
+  // the stored list is changed under a row lock (two admins cannot overwrite each other)
+  assert.match(SOURCE, /FOR UPDATE/);
+});
+
+test('a member report takes the method from MISA\'s stored account, and a different amount needs a reason', () => {
+  const report = SOURCE.split("app.post('/api/payments/report'")[1]?.split('\n});\n')[0] ?? '';
+  assert.match(report, /readPaymentAccounts\(\)\)\.filter\(\(a\) => a\.enabled\)/);
+  assert.match(report, /methodDetailFor\(account\)/);
+  assert.match(report, /AMOUNT_REASON_REQUIRED/);
 });

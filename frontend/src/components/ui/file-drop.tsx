@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { Upload } from 'lucide-react';
+import { Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -66,13 +66,17 @@ interface FileDropZoneProps {
   error?: string;
   className?: string;
   children?: ReactNode;
+  /** Show a Remove button next to the chosen file (calls onFile(null)). */
+  removable?: boolean;
 }
+
+export const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /**
  * A file picker that also accepts drag and drop on desktop: a dashed area with "Drag a file here or Choose file".
  * On phones and tablets (no fine pointer) it is just the button and the file name.
  */
-export const FileDropZone = ({ onFile, file, disabled = false, accept = UPLOAD_ACCEPT, labelledBy, describedBy, error, className, children }: FileDropZoneProps) => {
+export const FileDropZone = ({ onFile, file, disabled = false, accept = UPLOAD_ACCEPT, labelledBy, describedBy, error, className, children, removable = false }: FileDropZoneProps) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const { isOver, dropProps } = useFileDrop((f) => onFile(f), disabled);
   return (
@@ -96,8 +100,13 @@ export const FileDropZone = ({ onFile, file, disabled = false, accept = UPLOAD_A
           {file ? 'Choose a different file' : 'Choose file'}
         </Button>
         <span className="min-w-0 basis-full break-all text-sm text-misa-ink [@media(hover:hover)_and_(pointer:fine)]:basis-auto">
-          {file ? file.name : <span className="text-misa-muted">No file chosen</span>}
+          {file ? <>{file.name} <span className="text-misa-muted">({formatBytes(file.size)})</span></> : <span className="text-misa-muted">No file chosen</span>}
         </span>
+        {file && removable && !disabled && (
+          <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-misa-muted hover:text-misa-danger" onClick={() => onFile(null)} aria-label={`Remove ${file.name}`}>
+            <X className="mr-1 h-4 w-4" aria-hidden="true" /> Remove
+          </Button>
+        )}
       </div>
       {children}
       <input

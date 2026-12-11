@@ -3,7 +3,8 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
 import type { Prisma } from '@prisma/client';
-import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey, renewalWindow } from './paymentRules';
+import { normalisePaymentMode, modeRules, DEFAULT_PAYMENT_MODE, PAYMENT_MODES, type PaymentMode, feeDue, assessAmount, referenceKey, renewalWindow, membershipStateFrom, paymentStateFrom, amountNeedsReason, renewalEndDate, addOneYear } from './paymentRules';
+import { PAYMENT_ACCOUNTS_KEY, MAX_ACCOUNTS, ACCOUNT_TYPES, type PaymentAccount, parseAccounts, toPublic, validateAccount, displayLabel, methodDetailFor, parseLogo, logoKey, reorder, paymentReferenceFor, idPrefixFromReference } from './paymentAccounts';
 import { screenIndividualApplicant } from './eligibility';
 import { ApiError, applyPaymentToMembership, assignMemberNumberTx, confirmInTx } from './paymentService';
 import https from 'https';
@@ -1126,6 +1127,36 @@ const requirePrimePayMode = async (_req: express.Request, res: express.Response,
   } catch (err) {
     res.status(500).json({ error: publicError(err) });
   }
+};
+
+// ─── Payment accounts (Settings → Payments → Where members pay) ──────────────────────────────────
+const readPaymentAccounts = async (): Promise<PaymentAccount[]> =>
+  parseAccounts((await prisma.systemconfig.findUnique({ where: { key: PAYMENT_ACCOUNTS_KEY } }))?.value);
+
+// Read, change and write the list under a row lock, so two administrators saving at the same moment cannot overwrite
+// each other's change. `change` may throw an ApiError: nothing is written then.
+const mutatePaymentAccounts = async <T>(actorId: string, change: (list: PaymentAccount[], tx: Prisma.TransactionClient) => Promise<{ list: PaymentAccount[]; result: T }>): Promise<T> => {
+  await prisma.systemconfig.upsert({
+    where: { key: PAYMENT_ACCOUNTS_KEY }, update: {},
+    create: { id: uuidv4(), key: PAYMENT_ACCOUNTS_KEY, value: '[]', updatedAt: new Date(), updatedBy: actorId },
+  });
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ value: string }>>`SELECT \`value\` FROM systemconfig WHERE \`key\` = ${PAYMENT_ACCOUNTS_KEY} FOR UPDATE`;
+    const { list, result } = await change(parseAccounts(rows[0]?.value), tx);
+    await tx.systemconfig.update({ where: { key: PAYMENT_ACCOUNTS_KEY }, data: { value: JSON.stringify(list), updatedBy: actorId } });
+    return result;
+  });
+};
+
+const adminAccountView = (a: PaymentAccount) => ({ ...a, displayLabel: displayLabel(a), logoUrl: toPublic(a).logoUrl });
+
+const auditAccount = (req: express.Request, action: string, description: string, a: PaymentAccount, metadata: Record<string, unknown>, severity = 'warning') => {
+  const actor = actorOf(req);
+  return logAction({
+    action, category: 'system', userId: actor.userId, userName: actor.userName, userEmail: actor.userEmail, userRole: 'admin',
+    targetId: a.id, targetType: 'payment_account', targetName: displayLabel(a),
+    description: description.slice(0, 1900), ipAddress: req.ip, userAgent: req.headers['user-agent'], metadata, severity,
+  });
 };
 
 // Users & Members API
@@ -2976,6 +3007,141 @@ app.put('/api/config/payments', requireAdmin, async (req, res) => {
   }
 });
 
+// Admin: the payment methods members see (bank accounts, mobile-money numbers, logos). Every change is audited with
+// the old and new recipient details, because a changed account number decides where members' money goes.
+app.get('/api/config/payment-accounts', requireAdmin, async (_req, res) => {
+  try { res.json({ accounts: (await readPaymentAccounts()).map(adminAccountView), types: ACCOUNT_TYPES, max: MAX_ACCOUNTS }); }
+  catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+app.post('/api/config/payment-accounts', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const { value, errors } = validateAccount(req.body);
+    if (!value) throw new ApiError(400, errors.join(' '));
+    await mutatePaymentAccounts(actor.userId, async (list) => {
+      if (list.length >= MAX_ACCOUNTS) throw new ApiError(409, `You can have at most ${MAX_ACCOUNTS} payment methods. Remove one first.`);
+      return { list: [...list, value], result: null };
+    });
+    await auditAccount(req, 'config.payment_account.added', `Payment method added: ${displayLabel(value)} (${value.bankName ? value.bankName + ', ' : ''}${value.accountName}, ${value.accountNumber})${value.enabled ? '' : ' (hidden)'}`, value, { account: value });
+    res.status(201).json(adminAccountView(value));
+  } catch (err) { sendApiError(res, err); }
+});
+
+app.put('/api/config/payment-accounts/order', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const list = await mutatePaymentAccounts(actor.userId, async (current) => {
+      const next = reorder(current, req.body?.ids);
+      if (!next) throw new ApiError(400, 'The list changed while you were editing. Refresh the page and try again.');
+      return { list: next, result: next };
+    });
+    res.json({ accounts: list.map(adminAccountView) });
+  } catch (err) { sendApiError(res, err); }
+});
+
+app.put('/api/config/payment-accounts/:id', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const { before, after } = await mutatePaymentAccounts(actor.userId, async (list) => {
+      const i = list.findIndex((a) => a.id === req.params.id);
+      if (i < 0) throw new ApiError(404, 'That payment method no longer exists. Refresh the page.');
+      const { value, errors } = validateAccount(req.body, list[i]);
+      if (!value) throw new ApiError(400, errors.join(' '));
+      const next = [...list]; next[i] = value;
+      return { list: next, result: { before: list[i], after: value } };
+    });
+    const fields = (['type', 'enabled', 'label', 'bankName', 'branch', 'accountName', 'accountNumber', 'note'] as const).filter((k) => before[k] !== after[k]);
+    if (fields.length) {
+      const onlyToggle = fields.length === 1 && fields[0] === 'enabled';
+      await auditAccount(req,
+        onlyToggle ? (after.enabled ? 'config.payment_account.enabled' : 'config.payment_account.disabled') : 'config.payment_account.updated',
+        onlyToggle ? `Payment method ${after.enabled ? 'shown to' : 'hidden from'} members: ${displayLabel(after)}`
+          : `Payment method changed: ${displayLabel(after)}: ${fields.map((k) => `${k} ${JSON.stringify(before[k])} → ${JSON.stringify(after[k])}`).join('; ')}`,
+        after, { changed: fields, before: Object.fromEntries(fields.map((k) => [k, before[k]])), after: Object.fromEntries(fields.map((k) => [k, after[k]])) });
+    }
+    res.json(adminAccountView(after));
+  } catch (err) { sendApiError(res, err); }
+});
+
+app.delete('/api/config/payment-accounts/:id', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const removed = await mutatePaymentAccounts(actor.userId, async (list, tx) => {
+      const a = list.find((x) => x.id === req.params.id);
+      if (!a) throw new ApiError(404, 'That payment method no longer exists. Refresh the page.');
+      await tx.systemconfig.deleteMany({ where: { key: logoKey(a.id) } });
+      return { list: list.filter((x) => x.id !== a.id), result: a };
+    });
+    await auditAccount(req, 'config.payment_account.removed', `Payment method removed: ${displayLabel(removed)} (${removed.accountName}, ${removed.accountNumber})`, removed, { account: removed });
+    res.json({ ok: true });
+  } catch (err) { sendApiError(res, err); }
+});
+
+// Logo: a small PNG/JPEG/WebP data URL (the browser resizes it first). Stored in its own row; the account's
+// logoVersion changes so members' browsers load the new picture.
+app.put('/api/config/payment-accounts/:id/logo', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const logo = parseLogo(req.body?.dataUrl);
+    if (logo.error) throw new ApiError(400, logo.error);
+    const updated = await mutatePaymentAccounts(actor.userId, async (list, tx) => {
+      const i = list.findIndex((a) => a.id === req.params.id);
+      if (i < 0) throw new ApiError(404, 'That payment method no longer exists. Refresh the page.');
+      await tx.systemconfig.upsert({
+        where: { key: logoKey(list[i].id) },
+        update: { value: String(req.body.dataUrl), updatedBy: actor.userId },
+        create: { id: uuidv4(), key: logoKey(list[i].id), value: String(req.body.dataUrl), updatedAt: new Date(), updatedBy: actor.userId },
+      });
+      const next = [...list]; next[i] = { ...list[i], logoVersion: crypto.createHash('sha256').update(logo.bytes!).digest('hex').slice(0, 12), updatedAt: new Date().toISOString() };
+      return { list: next, result: next[i] };
+    });
+    await auditAccount(req, 'config.payment_account.logo', `Logo changed for ${displayLabel(updated)}`, updated, { bytes: logo.bytes!.length, type: logo.mime }, 'info');
+    res.json(adminAccountView(updated));
+  } catch (err) { sendApiError(res, err); }
+});
+
+app.delete('/api/config/payment-accounts/:id/logo', requireAdmin, async (req, res) => {
+  try {
+    const actor = actorOf(req);
+    const updated = await mutatePaymentAccounts(actor.userId, async (list, tx) => {
+      const i = list.findIndex((a) => a.id === req.params.id);
+      if (i < 0) throw new ApiError(404, 'That payment method no longer exists. Refresh the page.');
+      await tx.systemconfig.deleteMany({ where: { key: logoKey(list[i].id) } });
+      const next = [...list]; next[i] = { ...list[i], logoVersion: null, updatedAt: new Date().toISOString() };
+      return { list: next, result: next[i] };
+    });
+    await auditAccount(req, 'config.payment_account.logo', `Logo removed for ${displayLabel(updated)}`, updated, {}, 'info');
+    res.json(adminAccountView(updated));
+  } catch (err) { sendApiError(res, err); }
+});
+
+// Members (and staff): the payment methods that are switched on, in the administrator's order. Never the hidden ones.
+app.get('/api/payments/accounts', authenticateToken, async (_req, res) => {
+  try { res.json((await readPaymentAccounts()).filter((a) => a.enabled).map(toPublic)); }
+  catch (err) { res.status(500).json({ error: publicError(err) }); }
+});
+
+// Logo images. Public on purpose (an <img> cannot send the sign-in token, and a bank's logo is not secret); only
+// logos of methods that are switched on are served, and only as the stored image type.
+app.get('/api/payments/accounts/:id/logo', async (req, res) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(404).end();
+    const account = (await readPaymentAccounts()).find((a) => a.id === req.params.id && a.enabled);
+    if (!account?.logoVersion) return res.status(404).end();
+    const row = await prisma.systemconfig.findUnique({ where: { key: logoKey(account.id) } });
+    const logo = parseLogo(row?.value);
+    if (!logo.bytes) return res.status(404).end();
+    res.setHeader('Content-Type', logo.mime!);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.end(logo.bytes);
+  } catch {
+    res.status(404).end();
+  }
+});
+
 // ─── Manual payments: record, confirm, reject, cancel ────────────────────────────────────────────
 // Segregation of duties: FINANCE records and confirms money; ADMINS read everything and may cancel with a reason.
 // Everything below is enforced here on the server. The actor always comes from the verified token.
@@ -3113,6 +3279,7 @@ app.get('/api/payments', authenticateToken, async (req, res) => {
         methodDetail: p.methodDetail, source: p.source, kind: p.kind, reference: p.reference, transactionId: p.transactionId,
         receivedAt: p.receivedAt, reportedAt: p.reportedAt, createdAt: p.createdAt, receiptNumber: p.receiptNumber,
         rejectedReason: p.rejectedReason, description: p.description, tier: p.tier, billingPeriod: p.billingPeriod, subscriptionId: p.subscriptionId,
+        confirmedAt: p.confirmedAt, rejectedAt: p.rejectedAt,
       })));
     }
     // Staff also see who recorded, confirmed or cancelled each payment.
@@ -3157,8 +3324,10 @@ app.get('/api/payments/member-search', requireFinance, async (req, res) => {
   try {
     const q = String(req.query.q || '').trim().slice(0, 80);
     if (q.length < 2) return res.json([]);
+    // A first-time member's payment reference is MISA- plus the start of their account id (see paymentReferenceFor).
+    const idPrefix = idPrefixFromReference(q);
     const users = await prisma.user.findMany({
-      where: { AND: [memberWhere, { OR: [{ firstName: { contains: q } }, { lastName: { contains: q } }, { email: { contains: q } }, { memberNumber: { contains: q } }] }] },
+      where: { AND: [memberWhere, idPrefix ? { id: { startsWith: idPrefix } } : { OR: [{ firstName: { contains: q } }, { lastName: { contains: q } }, { email: { contains: q } }, { memberNumber: { contains: q } }] }] },
       select: { id: true, firstName: true, lastName: true, email: true, memberNumber: true, membershipCategory: true, membershipTier: true, membershipStatus: true, registrationStatus: true, isAssociate: true, _count: { select: { subscriptions: true } } },
       orderBy: { lastName: 'asc' },
       take: 10,
@@ -3242,8 +3411,25 @@ app.get('/api/payments/due', authenticateToken, async (req, res) => {
     const open = await prisma.payment.count({ where: { userId: u.id, status: 'reported' } });
     const isRenewal = u._count.subscriptions > 0;
     const org = await getOrgSettings();
-    const w = renewalWindow(await latestMembershipEnd(u.id), new Date(), org.renewalWindowDays);
+    const now = new Date();
+    const w = renewalWindow(await latestMembershipEnd(u.id), now, org.renewalWindowDays);
+    const recent = await prisma.payment.findMany({
+      where: { userId: u.id, status: { in: ['reported', 'completed', 'rejected'] } },
+      orderBy: { createdAt: 'desc' }, take: 20,
+      select: { id: true, status: true, createdAt: true, confirmedAt: true, rejectedAt: true },
+    });
+    const pay = paymentStateFrom(recent, now);
+    const membershipState = membershipStateFrom(w);
+    // What the end date will be once a payment made today is confirmed (same rules as confirming):
+    // renewing early extends from the current end date; after it has ended, from the payment date; first time, a year from payment.
+    const proposedEndDate = membershipState === 'new' ? addOneYear(now) : renewalEndDate(w.endDate, now);
     res.json({
+      membershipState,
+      paymentState: pay.state,
+      paymentStateId: pay.paymentId,
+      paymentReference: paymentReferenceFor(u),
+      proposedEndDate: proposedEndDate.toISOString(),
+      applicationApproved: u.registrationStatus === 'approved',
       amountDue: await feeDueForUser(u),
       kind: isRenewal ? 'renewal' : 'registration',
       isAssociate: !!u.isAssociate,
@@ -3283,9 +3469,20 @@ app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumen
     const b = (req.body || {}) as Record<string, unknown>;
     const amount = Number(b.amount);
     const receivedAt = new Date(String(b.receivedAt || ''));
-    const methodLabel = MEMBER_REPORT_METHODS.includes(String(b.method)) ? PAYMENT_METHOD_LABELS[String(b.method)] : undefined;
+    // The member picks one of the payment methods MISA set up; the method and bank/network are taken from that
+    // stored account (never typed by the member). Without configured methods the generic list still works.
+    const accounts = (await readPaymentAccounts()).filter((a) => a.enabled);
+    let account: PaymentAccount | undefined;
+    if (accounts.length > 0) {
+      account = accounts.find((a) => a.id === String(b.accountId || ''));
+      if (!account) { discard(); throw new ApiError(400, 'Choose which of MISA\'s payment methods you used.'); }
+    }
+    const methodKey = account ? ACCOUNT_TYPES[account.type].method : String(b.method);
+    const methodLabel = MEMBER_REPORT_METHODS.includes(methodKey) ? PAYMENT_METHOD_LABELS[methodKey] : undefined;
     const key = referenceKey(b.reference);
     const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+    const methodDetail = account ? methodDetailFor(account) : text(b.methodDetail, 80);
+    const amountReason = text(b.amountReason, 500);
     if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) { discard(); throw new ApiError(400, 'Enter the amount you paid.'); }
     if (isNaN(receivedAt.getTime()) || receivedAt.getTime() > Date.now() + 24 * 3600 * 1000 || receivedAt.getTime() < Date.now() - 2 * 365 * 24 * 3600 * 1000) {
       discard(); throw new ApiError(400, 'Enter the date you paid (not in the future, and within the last 2 years).');
@@ -3311,6 +3508,9 @@ app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumen
     if (due !== null && !assessAmount(amount, due).accepted) {
       discard(); throw new ApiError(422, `The amount is less than the membership fee of ZMW ${due.toFixed(2)}. Please check the amount, or contact MISA if you paid in parts.`, 'AMOUNT_BELOW_FEE');
     }
+    if (amountNeedsReason(amount, due) && (!amountReason || amountReason.length < 5)) {
+      discard(); throw new ApiError(400, `You entered a different amount from the fee (ZMW ${due!.toFixed(2)}). Please say why (at least 5 characters).`, 'AMOUNT_REASON_REQUIRED');
+    }
     const duplicateMessage = 'This payment reference has already been reported or recorded. If you have not heard from us, please contact MISA.';
     if (await prisma.payment.findUnique({ where: { referenceKey: key } })) { discard(); throw new ApiError(409, duplicateMessage, 'DUPLICATE_REFERENCE'); }
 
@@ -3331,8 +3531,8 @@ app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumen
         await tx.payment.create({
           data: {
             id: paymentId, userId: user.id, amount, currency: 'ZMW', status: 'reported', source: 'manual', kind: isRenewal ? 'renewal' : 'registration',
-            paymentMethod: methodLabel, methodDetail: text(b.methodDetail, 80), reference: String(b.reference).trim().slice(0, 120), referenceKey: key,
-            payerName: text(b.payerName, 120), note: text(b.note, 1000), receivedAt, reportedAt: new Date(), proofDocumentId: docId,
+            paymentMethod: methodLabel, methodDetail, reference: String(b.reference).trim().slice(0, 120), referenceKey: key,
+            payerName: text(b.payerName, 120), note: amountReason ? `Different amount: ${amountReason}` : text(b.note, 1000), receivedAt, reportedAt: new Date(), proofDocumentId: docId,
             description: `${isRenewal ? 'Renewal' : 'Registration'} payment reported by member (${methodLabel})`,
           },
         });
@@ -3349,7 +3549,10 @@ app.post('/api/payments/report', authenticateToken, reportLimiter, handleDocumen
       action: 'payment.reported', category: 'payment', userId: user.id, userName: memberName, userEmail: user.email, userRole: user.role,
       targetId: paymentId, targetType: 'payment', targetName: String(b.reference).trim().slice(0, 120),
       description: `${memberName} reported a payment of ZMW ${amount.toFixed(2)} (reference ${String(b.reference).trim().slice(0, 120)}) with proof of payment`,
-      ipAddress: req.ip, userAgent: req.headers['user-agent'], metadata: { amount, kind: isRenewal ? 'renewal' : 'registration', proofDocumentId: docId }, severity: 'info',
+      ipAddress: req.ip, userAgent: req.headers['user-agent'], severity: 'info',
+      // Which of MISA's accounts the member says they paid into, as it read at that moment (the account can change later).
+      metadata: { amount, kind: isRenewal ? 'renewal' : 'registration', proofDocumentId: docId, method: methodLabel, methodDetail, amountReason,
+        account: account ? { id: account.id, type: account.type, bankName: account.bankName, accountName: account.accountName, accountNumber: account.accountNumber } : null },
     });
     sendPaymentEmail(user.email, paymentReportedEmail(memberName, amount, String(b.reference).trim()));
     void notifyFinanceOfReport(memberName, amount, String(b.reference).trim());

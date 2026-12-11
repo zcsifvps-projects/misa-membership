@@ -157,3 +157,47 @@ export const roleMayDo = (role: string | undefined | null, action: PaymentAction
   if (role === 'admin') return ['cancel', 'changeMode', 'editInstructions', 'createFinanceAccount', 'readAll', 'export'].includes(action);
   return false;
 };
+
+// ─── Where a member stands (decided on the server, shown on the Subscription page) ───────────────
+/**
+ * Membership status and payment status are kept apart: a membership can be expired while its renewal payment is
+ * waiting for finance, for example.
+ * - new: never had a membership (first payment after approval)
+ * - active: running, renewal not open yet
+ * - renewal_due: running, inside the renewal window
+ * - expired: the end date has passed (no grace period)
+ */
+export type MembershipState = 'new' | 'active' | 'renewal_due' | 'expired';
+export const membershipStateFrom = (w: { endDate: Date | null; open: boolean; expired: boolean }): MembershipState =>
+  !w.endDate ? 'new' : w.expired ? 'expired' : w.open ? 'renewal_due' : 'active';
+
+/** How long a confirmed payment is shown as "Payment verified" at the top of the page. */
+export const VERIFIED_NOTICE_DAYS = 30;
+
+export type PaymentState = 'not_submitted' | 'pending' | 'approved' | 'rejected';
+export interface PaymentLike { id: string; status: string; createdAt: Date; confirmedAt?: Date | null; rejectedAt?: Date | null }
+
+/**
+ * The member's latest payment, as one status:
+ * - pending: a report is waiting for finance (the newest waiting one is returned)
+ * - rejected: the newest payment was marked "not found" (the member can correct and send again; the old one stays)
+ * - approved: the newest payment was confirmed within VERIFIED_NOTICE_DAYS
+ * - not_submitted: anything else. Cancelled payments and unfinished online attempts are ignored.
+ */
+export const paymentStateFrom = (payments: PaymentLike[], now: Date = new Date()): { state: PaymentState; paymentId: string | null } => {
+  const relevant = payments.filter((p) => ['reported', 'completed', 'rejected'].includes(p.status));
+  const at = (p: PaymentLike) => (p.confirmedAt || p.rejectedAt || p.createdAt).getTime();
+  const waiting = relevant.filter((p) => p.status === 'reported').sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
+  if (waiting) return { state: 'pending', paymentId: waiting.id };
+  const latest = [...relevant].sort((a, b) => at(b) - at(a))[0];
+  if (!latest) return { state: 'not_submitted', paymentId: null };
+  if (latest.status === 'rejected') return { state: 'rejected', paymentId: latest.id };
+  if (now.getTime() - at(latest) <= VERIFIED_NOTICE_DAYS * 24 * 60 * 60 * 1000) return { state: 'approved', paymentId: latest.id };
+  return { state: 'not_submitted', paymentId: null };
+};
+
+/**
+ * A member may pay a different amount from the fee only with a reason (e.g. "paid for two years", "bank charges").
+ * Below the fee is still refused separately (assessAmount).
+ */
+export const amountNeedsReason = (paid: number, due: number | null): boolean => due !== null && toMinor(paid) !== toMinor(due);

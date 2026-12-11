@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -8,13 +8,12 @@ import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  CheckCircle, RefreshCw, Smartphone, Loader2, Building,
-  Phone, Pencil, Plus, Trash2, Save, X
+  CheckCircle, Smartphone, Loader2, Pencil, Plus, Trash2, Save, X
 } from 'lucide-react';
 import { memberService } from '@/services/memberService';
 import { User, MembershipTier, Subscription, Payment, MemberStats, PaymentsModeInfo } from '@/types';
-import { ManualPaymentSection } from './ManualPaymentSection';
-import { PaymentLogos } from '@/components/payments/PaymentLogos';
+import { MemberPaymentFlow } from '@/components/subscription/MemberPaymentFlow';
+import { PaymentHistory } from '@/components/subscription/PaymentHistory';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -26,6 +25,8 @@ interface SubscriptionTabProps {
   setStats: (stats: MemberStats) => void;
   setActiveTab: (tab: string) => void;
 }
+
+const periodWord = (p: string) => ({ yearly: 'year', annual: 'year', monthly: 'month' } as Record<string, string>)[(p || '').toLowerCase()] || p;
 
 interface TierConfig {
   tier: string;
@@ -62,8 +63,6 @@ export const SubscriptionTab = ({
   // Card payment disabled — retained for future re-enable
   // const [cardDetails, setCardDetails] = useState<Record<string, { number: string; month: string; year: string; cvn: string }>>({});
   // const [cardPaymentUrl, setCardPaymentUrl] = useState<string | null>(null);
-  const [isActivationMode, setIsActivationMode] = useState(false);
-  const availablePlansRef = useRef<HTMLDivElement | null>(null);
   // How members pay right now (set by the administrator): manual, online or both. Unknown until loaded, so nothing flashes.
   const [payMode, setPayMode] = useState<PaymentsModeInfo | null>(null);
   useEffect(() => {
@@ -71,8 +70,6 @@ export const SubscriptionTab = ({
     memberService.getPaymentsMode().then(setPayMode).catch(() => setPayMode(null));
   }, [user.role]);
   const onlineAllowed = !!payMode?.rules.primePayAllowed;
-  const manualAllowed = !!payMode?.rules.memberReportAllowed;
-  const manualOnly = manualAllowed && !onlineAllowed;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const isApproved = user.registrationStatus === 'approved';
@@ -341,12 +338,21 @@ export const SubscriptionTab = ({
   }
 
   // ============ MEMBER VIEW ============
+  // Membership state, fee, dates, reference and payment details all come from the server (MemberPaymentFlow).
   const memberTiers = tiers.filter(t => t.tier === (user.membershipTier || '').toLowerCase() && t.isActive);
+  const hasActiveSubscription = !!currentSubscription && currentSubscription.status === 'active' && new Date(currentSubscription.endDate) >= new Date();
+  const refreshAll = async () => {
+    await Promise.all([loadSubscriptionData(), refreshUser()]);
+    try { setStats(await memberService.getMemberStats()); } catch { /* the overview refreshes on its own */ }
+  };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl sm:text-2xl font-semibold tabular-nums tracking-tight text-gray-900">Subscription & Membership</h2>
+    <div className="space-y-4 min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-misa-ink">Subscription</h2>
+          <p className="text-sm text-misa-muted">Manage your MISA Zambia membership.</p>
+        </div>
         {isApproved ? (
           <Badge className="bg-green-100 text-green-800 border-green-200">KYC Verified</Badge>
         ) : (
@@ -354,229 +360,106 @@ export const SubscriptionTab = ({
         )}
       </div>
 
-      {isDraft && (
+      {isDraft && !currentSubscription && (
         <Alert className="border-amber-200 bg-amber-50">
-          <AlertTitle className="text-amber-900 font-bold">Complete Your KYC Application</AlertTitle>
+          <AlertTitle className="text-amber-900 font-bold">Complete your membership application</AlertTitle>
           <AlertDescription className="text-amber-800 text-sm">
-            Please submit your KYC application first. Go to <strong>Profile → Documents</strong> and upload required documents. An admin will review and approve your application.
+            Submit your application first. Once MISA approves it, the fee and how to pay appear here.
           </AlertDescription>
         </Alert>
       )}
 
-      {isPendingApproval && (
+      {isPendingApproval && !currentSubscription && (
         <Alert className="border-blue-200 bg-blue-50">
           <div className="flex items-center gap-3">
             <Loader2 className="h-6 w-6 text-blue-600 animate-spin shrink-0" />
             <div>
-              <AlertTitle className="text-blue-900 font-bold">Application Under Review</AlertTitle>
-              <AlertDescription className="text-blue-800 text-sm">Your KYC is being reviewed. You can select a plan once approved.</AlertDescription>
+              <AlertTitle className="text-blue-900 font-bold">Application under review</AlertTitle>
+              <AlertDescription className="text-blue-800 text-sm">MISA is reviewing your application. Once it is approved, the fee and how to pay appear here.</AlertDescription>
             </div>
           </div>
         </Alert>
       )}
 
-      {isPendingActivation && (
-        <Alert className="border-green-200 bg-green-50">
-          <div className="flex items-center gap-3">
-            <CheckCircle className="h-6 w-6 text-green-600 shrink-0" />
-            <div>
-              <AlertTitle className="text-green-900 font-bold">Application Approved!</AlertTitle>
-              <AlertDescription className="text-green-800 text-sm">
-                {manualOnly
-                  ? 'Pay the fee shown below to MISA Zambia, then tell us you have paid and upload your proof of payment. Your membership starts once our finance team confirms it.'
-                  : 'Select a membership plan below and complete payment to activate your membership.'}
-              </AlertDescription>
-            </div>
-          </div>
-        </Alert>
+      {(isApproved || !!currentSubscription) && (
+        <MemberPaymentFlow
+          payments={userPayments}
+          mode={payMode}
+          planName={currentTier?.name}
+          onChanged={refreshAll}
+          onOpenCertificate={() => setActiveTab('certificate')}
+        />
       )}
 
-      {payMode && manualAllowed && (isApproved || !!currentSubscription) && (
-        <ManualPaymentSection user={user} mode={payMode} payments={userPayments} onReported={loadSubscriptionData} />
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Current Plan */}
-        <Card className={isPendingActivation ? 'border-2 border-green-200' : ''}>
+      {/* Online payment for the member's OWN plan, only when MISA has switched online payments on. */}
+      {isApproved && onlineAllowed && (!hasActiveSubscription || isPendingActivation) && (
+        <Card className="border-misa-line">
           <CardHeader>
-            <CardTitle className="text-base sm:text-lg flex flex-wrap justify-between items-center gap-2">
-              Current Plan
-              {isPendingActivation && <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-xs">Awaiting Payment</Badge>}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-semibold text-gray-900">{currentTier?.name || 'N/A'} Plan</h3>
-                <p className="text-sm text-gray-600">{currentTier ? `ZMW ${currentTier.price}/${currentTier.billingPeriod}` : 'No active tier'}</p>
-              </div>
-              <Badge className="capitalize text-xs">{currentSubscription?.tier || user.membershipTier || 'None'}</Badge>
-            </div>
-            <Separator />
-            <ul className="space-y-1">
-              {currentTier?.features.map((f, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-gray-600">
-                  <CheckCircle className="w-3 h-3 text-green-500 mt-0.5 shrink-0" />
-                  <span>{f}</span>
-                </li>
-              ))}
-              {!currentTier && <li className="text-sm text-gray-500 italic">No features available</li>}
-            </ul>
-            {currentSubscription ? (
-              <p className="text-xs text-gray-500">Valid until: {new Date(currentSubscription.endDate).toLocaleDateString()}</p>
-            ) : (
-              <Button
-                disabled={!isApproved}
-                className={`w-full text-sm ${isApproved ? 'bg-blue-600 hover:bg-blue-700' : 'bg-gray-200 text-gray-500'}`}
-                onClick={() => {
-                  setIsActivationMode(true);
-                  if (manualOnly) {
-                    document.getElementById('manual-payment')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    toast.info('Pay using the details shown, then tell us you have paid.');
-                    return;
-                  }
-                  availablePlansRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  toast.info('Choose a plan below and complete payment.');
-                }}
-              >
-                {isApproved ? (manualOnly ? 'How to pay' : 'Activate & Pay Now') : 'Awaiting KYC Approval'}
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Billing Info: where you stand now. (Payment History below lists every attempt.) */}
-        <Card>
-          <CardHeader><CardTitle className="text-base sm:text-lg">Billing Information</CardTitle></CardHeader>
-          <CardContent className="space-y-3">
-            {(() => {
-              const paid = userPayments.filter((p) => p.status === 'completed').sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime())[0];
-              const active = currentSubscription && currentSubscription.status === 'active' && new Date(currentSubscription.endDate) >= new Date();
-              return (
-                <>
-                  <div>
-                    <Label className="text-xs text-gray-500">Membership</Label>
-                    <p className="text-sm font-medium capitalize text-gray-900">{currentSubscription?.tier || user.membershipTier || 'None'}{active ? '' : ' (not active)'}</p>
-                  </div>
-                  <div>
-                    <Label className="text-xs text-gray-500">{active ? 'Renews / expires' : 'Expired on'}</Label>
-                    <p className="text-sm font-medium text-gray-900">{currentSubscription ? new Date(currentSubscription.endDate).toLocaleDateString() : 'No subscription yet'}</p>
-                  </div>
-                  <div>
-                    <Label className="text-xs text-gray-500">Last successful payment</Label>
-                    <p className="text-sm font-medium text-gray-900">
-                      {paid ? `ZMW ${paid.amount} on ${new Date(paid.createdAt).toLocaleDateString()}` : 'No completed payment yet'}
-                    </p>
-                    {paid && <p className="text-xs text-gray-500">{paid.paymentMethod === 'MobileMoney' ? 'Mobile Money' : paid.paymentMethod}{paid.transactionId ? ` · Ref ${paid.transactionId}` : ''}</p>}
-                  </div>
-                </>
-              );
-            })()}
-            {/* Auto-renewal: disabled for now. Mobile money requires the member to approve each payment on their phone,
-                so silent auto-renewal is not possible. Restore it when card-on-file recurring billing is enabled. */}
-          </CardContent>
-        </Card>
-
-        {/* Payment History: every attempt, including pending and failed ones */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base sm:text-lg">Payment History</CardTitle>
-            <p className="text-xs text-gray-500">Every payment attempt, newest first, including pending and failed ones.</p>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2 max-h-64 overflow-y-auto">
-              {userPayments.length > 0 ? [...userPayments].sort((x, y) => new Date(y.createdAt).getTime() - new Date(x.createdAt).getTime()).map((payment) => (
-                <div key={payment.id} className="flex flex-wrap justify-between items-start gap-1 text-sm border-b pb-2">
-                  <div className="min-w-0">
-                    <p className="font-medium text-xs truncate max-w-[180px]">{payment.kind === 'renewal' ? 'Renewal' : payment.kind === 'registration' ? 'Registration' : payment.description}</p>
-                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                      <p className="text-[10px] text-gray-500">{new Date(payment.createdAt).toLocaleDateString()}</p>
-                      {payment.status === 'pending' && payment.paymentMethod === 'MobileMoney' && (
-                        <button onClick={() => payment.transactionId && handleCheckPaymentStatus(payment.transactionId, payment)}
-                          className="text-[10px] text-blue-600 font-bold flex items-center gap-0.5">
-                          <RefreshCw className="w-2.5 h-2.5" /> Re-check
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Badge variant="outline" className={`text-[9px] ${payment.status === 'completed' ? 'bg-green-50 text-green-700' : payment.status === 'pending' || payment.status === 'reported' ? 'bg-yellow-50 text-yellow-700' : payment.status === 'cancelled' ? 'bg-gray-50 text-gray-600' : 'bg-red-50 text-red-700'}`}>
-                      {payment.status === 'reported' ? 'waiting for confirmation' : payment.status === 'rejected' ? 'not found' : payment.status}
-                    </Badge>
-                    <span className="font-bold text-xs">ZMW {payment.amount}</span>
-                  </div>
-                </div>
-              )) : <p className="text-xs text-gray-500">No payments yet. When you pay, every attempt will be listed here.</p>}
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Payment Channels (online payments only) */}
-        {onlineAllowed && <Card>
-          <CardHeader><CardTitle className="text-base sm:text-lg">Official Payment Channels</CardTitle></CardHeader>
-          <CardContent className="space-y-4">
-            <PaymentLogos />
-            <Alert className="bg-blue-50 border-blue-200">
-              <AlertDescription className="text-blue-800 text-xs">Use your Member ID or Full Name as payment reference.</AlertDescription>
-            </Alert>
-          </CardContent>
-        </Card>}
-      </div>
-
-      {/* Online payment for the member's OWN plan. Members do not choose a tier (MISA assigns it), so other plans are
-          not offered; the full benefits are in "Current Plan" above. Shown only when online payments are switched on. */}
-      {isApproved && onlineAllowed && (
-        <Card ref={availablePlansRef} className={isActivationMode ? 'border-2 border-blue-500 shadow-lg' : ''}>
-          <CardHeader>
-            <CardTitle className="text-base sm:text-lg">Pay online</CardTitle>
+            <CardTitle className="text-base sm:text-lg">Pay online with mobile money</CardTitle>
           </CardHeader>
           <CardContent>
             {loadingTiers ? (
               <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-blue-600" /></div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                {memberTiers.filter((t) => t.tier === (currentSubscription?.tier || user.membershipTier)).map((tier) => {
-                  const isCurrentTier = tier.tier === (currentSubscription?.tier || user.membershipTier);
-                  const subscriptionExpired = currentSubscription
-                    ? new Date(currentSubscription.endDate) < new Date() || currentSubscription.status !== 'active'
-                    : true;
-                  const hasActiveSubscription = currentSubscription && currentSubscription.status === 'active' && new Date(currentSubscription.endDate) >= new Date();
-                  const showPaymentButtons = !hasActiveSubscription || (isCurrentTier && subscriptionExpired);
-
-                  return (
-                    <Card key={tier.tier} className={`border-2 ${isCurrentTier ? 'border-blue-500 bg-blue-50' : 'border-gray-200'}`}>
-                      <CardContent className="p-4 space-y-3">
-                        <div className="text-center">
-                          <h3 className="text-base font-bold text-gray-900">{tier.name}</h3>
-                          <p className="text-xl font-bold text-blue-600">ZMW {applyAssoc(tier.price)}{user.isAssociate && <span className="text-xs font-normal text-gray-500"> (Associate 50%)</span>}</p>
-                          <p className="text-xs text-gray-500">per {tier.billingPeriod}</p>
-                          {isCurrentTier && subscriptionExpired && <p className="text-xs text-red-600 font-medium">Renewal required</p>}
-                        </div>
-                        {showPaymentButtons && onlineAllowed && (
-                          <div className="space-y-2">
-                            <Input
-                              placeholder="Mobile money number"
-                              className="text-sm"
-                              value={mobileMoneyNumbers[tier.tier] || ''}
-                              onChange={(e) => setMobileMoneyNumbers(prev => ({ ...prev, [tier.tier]: e.target.value }))}
-                              disabled={processingTier === tier.tier}
-                            />
-                            <Button size="sm" className="w-full bg-green-600 hover:bg-green-700 text-white text-xs"
-                              onClick={() => handlePayWithMobileMoney(tier.tier as MembershipTier)}
-                              disabled={processingTier === tier.tier}>
-                              {processingTier === tier.tier ? <><Loader2 className="mr-1 h-3 w-3 animate-spin" />Processing...</> : <><Smartphone className="mr-1 h-3 w-3" />Pay with Mobile Money</>}
-                            </Button>
-                          </div>
-                        )}
-                      </CardContent>
-                    </Card>
-                  );
-                })}
+                {memberTiers.map((tier) => (
+                  <div key={tier.tier} className="space-y-3 rounded-xl border border-misa-line p-4">
+                    <div>
+                      <h4 className="text-sm font-semibold text-misa-ink">{tier.name}</h4>
+                      <p className="text-lg font-semibold tabular-nums text-misa-ink">ZMW {applyAssoc(tier.price)}{user.isAssociate && <span className="text-xs font-normal text-misa-muted"> (associate 50%)</span>}</p>
+                      <p className="text-xs text-misa-muted">per {periodWord(tier.billingPeriod)}</p>
+                    </div>
+                    <Input
+                      placeholder="Mobile money number"
+                      aria-label="Mobile money number"
+                      inputMode="tel"
+                      value={mobileMoneyNumbers[tier.tier] || ''}
+                      onChange={(e) => setMobileMoneyNumbers(prev => ({ ...prev, [tier.tier]: e.target.value }))}
+                      disabled={processingTier === tier.tier}
+                    />
+                    <Button className="w-full" onClick={() => handlePayWithMobileMoney(tier.tier as MembershipTier)} disabled={processingTier === tier.tier}>
+                      {processingTier === tier.tier ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Processing…</> : <><Smartphone className="mr-2 h-4 w-4" />Pay with mobile money</>}
+                    </Button>
+                  </div>
+                ))}
               </div>
             )}
           </CardContent>
         </Card>
       )}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <Card className="border-misa-line lg:col-span-2">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base sm:text-lg">
+              Your plan
+              <Badge className="capitalize text-xs">{currentSubscription?.tier || user.membershipTier || 'None'}</Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div>
+              <h4 className="font-semibold text-misa-ink">{currentTier?.name || 'No plan yet'}</h4>
+              <p className="text-sm text-misa-muted">{currentTier ? `ZMW ${applyAssoc(currentTier.price)} per ${periodWord(currentTier.billingPeriod)}${user.isAssociate ? ' (associate rate)' : ''}` : 'MISA assigns your plan when it approves your application.'}</p>
+            </div>
+            {currentTier && currentTier.features.length > 0 && (
+              <>
+                <Separator />
+                <ul className="space-y-1.5">
+                  {currentTier.features.map((f, i) => (
+                    <li key={i} className="flex items-start gap-2 text-sm text-misa-muted">
+                      <CheckCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-misa-success" />
+                      <span>{f}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </CardContent>
+        </Card>
+        <div className="min-w-0 lg:col-span-3">
+          <PaymentHistory payments={userPayments} onRecheck={(p) => p.transactionId && handleCheckPaymentStatus(p.transactionId, p)} />
+        </div>
+      </div>
     </div>
   );
 };

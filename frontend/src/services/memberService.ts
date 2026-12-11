@@ -27,8 +27,7 @@ import {
   DashboardActivity,
   OrgSettings,
   NotifySettings,
-  SignInEvent,
-} from '@/types';
+  SignInEvent, PaymentAccountPublic, PaymentAccountAdmin, PaymentAccountInput } from '@/types';
 
 export interface MemberListParams {
   q?: string;
@@ -417,13 +416,41 @@ class MemberService {
   async getPaymentDue(): Promise<PaymentDue> {
     return await fetchJson(`${API_BASE}/payments/due`);
   }
+  /** The payment methods MISA has switched on (bank accounts, mobile-money numbers), in the administrator's order. */
+  async getPaymentAccounts(): Promise<PaymentAccountPublic[]> {
+    return await fetchJson(`${API_BASE}/payments/accounts`);
+  }
+  /** Admin: every payment method, including hidden ones. */
+  async getPaymentAccountsAdmin(): Promise<{ accounts: PaymentAccountAdmin[]; max: number }> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts`);
+  }
+  async createPaymentAccount(body: PaymentAccountInput): Promise<PaymentAccountAdmin> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async updatePaymentAccount(id: string, body: PaymentAccountInput): Promise<PaymentAccountAdmin> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) });
+  }
+  async deletePaymentAccount(id: string): Promise<void> {
+    await fetchJson(`${API_BASE}/config/payment-accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  async reorderPaymentAccounts(ids: string[]): Promise<{ accounts: PaymentAccountAdmin[] }> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts/order`, { method: 'PUT', body: JSON.stringify({ ids }) });
+  }
+  async setPaymentAccountLogo(id: string, dataUrl: string): Promise<PaymentAccountAdmin> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts/${encodeURIComponent(id)}/logo`, { method: 'PUT', body: JSON.stringify({ dataUrl }) });
+  }
+  async removePaymentAccountLogo(id: string): Promise<PaymentAccountAdmin> {
+    return await fetchJson(`${API_BASE}/config/payment-accounts/${encodeURIComponent(id)}/logo`, { method: 'DELETE' });
+  }
   /** Member: "I've paid" with proof of payment (multipart: the proof file is required). */
-  async reportPayment(body: { amount: number; receivedAt: string; method: string; methodDetail?: string; reference: string; payerName?: string }, proof: File): Promise<{ id: string }> {
+  async reportPayment(body: { amount: number; receivedAt: string; method?: string; accountId?: string; methodDetail?: string; reference: string; payerName?: string; amountReason?: string }, proof: File): Promise<{ id: string }> {
     const form = new FormData();
     form.append('file', proof);
     form.append('amount', String(body.amount));
     form.append('receivedAt', body.receivedAt);
-    form.append('method', body.method);
+    if (body.method) form.append('method', body.method);
+    if (body.accountId) form.append('accountId', body.accountId);
+    if (body.amountReason) form.append('amountReason', body.amountReason);
     form.append('reference', body.reference);
     if (body.methodDetail) form.append('methodDetail', body.methodDetail);
     if (body.payerName) form.append('payerName', body.payerName);

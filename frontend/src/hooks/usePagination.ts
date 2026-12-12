@@ -7,15 +7,18 @@ export type { PageResult };
 
 type PagerProps = Pick<DataPaginationProps, 'page' | 'pageSize' | 'total' | 'onPageChange' | 'onPageSizeChange'>;
 
-const readSize = (storageKey?: string) => {
-  if (!storageKey) return DEFAULT_PAGE_SIZE;
+const readSize = (storageKey?: string, sizes: number[] = PAGE_SIZE_OPTIONS, fallback = DEFAULT_PAGE_SIZE) => {
+  if (!storageKey) return fallback;
   try {
     const n = Number(localStorage.getItem(`pageSize:${storageKey}`));
-    return PAGE_SIZE_OPTIONS.includes(n) ? n : DEFAULT_PAGE_SIZE;
+    return sizes.includes(n) ? n : fallback;
   } catch {
-    return DEFAULT_PAGE_SIZE;
+    return fallback;
   }
 };
+
+/** A list that starts at a different size from 10 (e.g. a compact card): its own default and choices. */
+export interface PageSizeOpts { defaultPageSize?: number; pageSizeOptions?: number[] }
 
 /**
  * Page number and page size for one list.
@@ -24,8 +27,8 @@ const readSize = (storageKey?: string) => {
  *   same render, so a list never fetches the old page with the new filters.
  * - Changing the page size also goes back to page 1.
  */
-export const usePageState = ({ resetKey = '', storageKey }: { resetKey?: string; storageKey?: string } = {}) => {
-  const [state, setState] = useState(() => ({ page: 1, pageSize: readSize(storageKey), key: resetKey }));
+export const usePageState = ({ resetKey = '', storageKey, defaultPageSize, pageSizeOptions }: { resetKey?: string; storageKey?: string } & PageSizeOpts = {}) => {
+  const [state, setState] = useState(() => ({ page: 1, pageSize: readSize(storageKey, pageSizeOptions, defaultPageSize), key: resetKey }));
   if (state.key !== resetKey) setState((s) => ({ ...s, page: 1, key: resetKey }));
   const page = state.key === resetKey ? state.page : 1;
 
@@ -42,7 +45,7 @@ export const usePageState = ({ resetKey = '', storageKey }: { resetKey?: string;
  * Client-side paging for lists that are already in memory and stay small (announcements, notifications).
  * Search and filtering stay with the caller: pass the filtered array and a `resetKey` built from the filters.
  */
-export const useClientPagination = <T,>(items: T[], opts: { resetKey?: string; storageKey?: string } = {}) => {
+export const useClientPagination = <T,>(items: T[], opts: { resetKey?: string; storageKey?: string } & PageSizeOpts = {}) => {
   const { page, pageSize, setPage, setPageSize } = usePageState(opts);
   const total = items.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));

@@ -2474,7 +2474,7 @@ app.get('/api/analytics/recent-activity', requireAdmin, async (req, res) => {
   try {
     const parsedLimit = Number.parseInt(String(req.query.limit || '10'), 10);
     const limit = Number.isFinite(parsedLimit)
-      ? Math.min(Math.max(parsedLimit, 1), 50)
+      ? Math.min(Math.max(parsedLimit, 1), 200)  // Analytics pages through the last 200 events
       : 10;
 
     const [recentMembers, recentPayments, recentApplications] = await Promise.all([

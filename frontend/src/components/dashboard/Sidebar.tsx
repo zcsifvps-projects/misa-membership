@@ -100,8 +100,9 @@ export const Sidebar = ({ activeTab, setActiveTab, isAdmin, isFinance = false, w
         <div className="flex flex-col items-center justify-center gap-2">
           <img src="/misa-logo-trim.png" alt="MISA Zambia Logo" width={297} height={112} className="sb-logo h-auto w-[10.5rem] max-w-full object-contain" />
           <div className="sb-brand-text text-center">
-            <h1 className="text-xl font-bold text-gray-900 leading-tight">MISA Zambia</h1>
-            <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Management System</p>
+            {/* The logo already reads MISA Zambia; the name stays for screen readers as the page heading. */}
+            <h1 className="sr-only">MISA Zambia</h1>
+            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-gray-500">Management System</p>
           </div>
         </div>
       </div>

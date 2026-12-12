@@ -85,14 +85,16 @@ export const MembershipStatusCard = ({ due, planName }: { due: PaymentDue; planN
   const Icon = view.icon;
   return (
     <section aria-labelledby="membership-overview-title" className={cn('rounded-xl border bg-white p-5 sm:p-6', view.tone.border)}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold', view.tone.badge)}>
-          <Icon aria-hidden="true" className="h-3.5 w-3.5" /> {view.badge}
-        </span>
+      {(state !== 'new' || pending) && <div className="mb-3 flex flex-wrap items-center gap-2">
+        {state !== 'new' && (
+          <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold', view.tone.badge)}>
+            <Icon aria-hidden="true" className="h-3.5 w-3.5" /> {view.badge}
+          </span>
+        )}
         {pending && <span className="inline-flex items-center rounded-full bg-misa-pending-tint px-2.5 py-0.5 text-xs font-semibold text-misa-pending-text">Payment pending verification</span>}
         {due.memberNumber && state !== 'active' && <span className="text-xs text-misa-muted">Member ID <span className="font-medium text-misa-ink">{due.memberNumber}</span></span>}
-      </div>
-      <h3 id="membership-overview-title" className="mt-3 text-lg font-semibold tracking-tight text-misa-ink sm:text-xl">{view.title}</h3>
+      </div>}
+      <h3 id="membership-overview-title" className="text-lg font-semibold tracking-tight text-misa-ink sm:text-xl">{view.title}</h3>
       <p className="mt-1 max-w-3xl text-sm text-misa-muted">{view.text}</p>
       <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-misa-line pt-4 lg:grid-cols-4">{view.facts}</dl>
     </section>

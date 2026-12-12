@@ -11,6 +11,11 @@ import {
 } from 'lucide-react';
 import { AnalyticsRecentActivity, MemberStats } from '@/types';
 import { memberService } from '@/services/memberService';
+import { DataPagination } from '@/components/ui/data-pagination';
+import { useClientPagination } from '@/hooks/usePagination';
+
+const ACTIVITY_PAGE = 8;
+const ACTIVITY_SIZES = [8, 16, 32, 50];
 
 interface AnalyticsTabProps {
   stats: MemberStats;
@@ -43,6 +48,8 @@ const formatRelativeTime = (isoDate: string) => {
 };
 export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
   const [recentActivity, setRecentActivity] = useState<AnalyticsRecentActivity[]>([]);
+  // Newest first, 8 a page (the last 200 events are loaded).
+  const { pageItems: activityPage, pagination: activityPager } = useClientPagination(recentActivity, { storageKey: 'analyticsActivity', defaultPageSize: ACTIVITY_PAGE, pageSizeOptions: ACTIVITY_SIZES });
   const [activityLoading, setActivityLoading] = useState(true);
   const [tiers, setTiers] = useState<TierLite[]>([]);
 
@@ -52,7 +59,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
     const loadActivity = async () => {
       setActivityLoading(true);
       try {
-        const events = await memberService.getRecentActivity(8);
+        const events = await memberService.getRecentActivity(200);
         if (!mounted) return;
         setRecentActivity(events);
       } catch {
@@ -187,7 +194,7 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
               {!activityLoading && recentActivity.length === 0 && (
                 <p className="text-sm text-gray-500">No recent activity found.</p>
               )}
-              {!activityLoading && recentActivity.map((event) => (
+              {!activityLoading && activityPage.map((event) => (
                 <div key={event.id} className="flex items-center gap-3">
                   <div className={"w-2 h-2 rounded-full " + getDotClass(event.type)} />
                   <div className="flex-1">
@@ -199,6 +206,9 @@ export const AnalyticsTab = ({ stats }: AnalyticsTabProps) => {
                 </div>
               ))}
             </div>
+            {!activityLoading && recentActivity.length > ACTIVITY_PAGE && (
+              <DataPagination {...activityPager} pageSizeOptions={ACTIVITY_SIZES} itemLabel="events" className="mt-4" />
+            )}
           </CardContent>
         </Card>
       </div>

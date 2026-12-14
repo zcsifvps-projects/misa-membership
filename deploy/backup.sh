@@ -3,7 +3,10 @@
 # only dumps the database). Run by cron; see SETUP_VPS.md.
 #   APP_DIR            app location (default /var/www/misa-membership)
 #   BACKUP_ROOT        where backups are kept on this server (default /var/backups/misa)
-#   KEEP_DAYS          how long to keep them (default 14)
+#   KEEP_DAYS          how long to keep the DATABASE backups (default 14). They are small (a few MB).
+#   UPLOADS_EVERY      how often to archive the uploaded documents: weekly (default, Sundays), daily or never.
+#                      The archive is a full copy of uploads/, so daily copies would fill the disk as documents grow.
+#   UPLOADS_KEEP       how many uploads archives to keep (default 2, the newest ones)
 #   OFFSITE_RSYNC_TARGET  optional, e.g. user@otherhost:/backups/misa/  -> copy off this server
 #   BACKUP_PASSPHRASE  optional (16+ characters). When set, backups are encrypted (AES-256) and end in .enc.
 #                      Keep the passphrase somewhere safe OFF this server: without it the backups cannot be opened.
@@ -41,14 +44,33 @@ chmod 600 "$DB_OUT"
 decrypt_if_set < "$DB_OUT" | gzip -t                  # fail loudly if the file is damaged (or the passphrase is wrong)
 [ "$(stat -c%s "$DB_OUT")" -gt 2000 ] || { echo "Backup suspiciously small: $DB_OUT"; exit 1; }
 
-if [ -d "$APP_DIR/uploads" ]; then
-  tar -czf - -C "$APP_DIR" uploads | encrypt_if_set > "$BACKUP_ROOT/uploads_${STAMP}.tar.gz${EXT}"
-  chmod 600 "$BACKUP_ROOT/uploads_${STAMP}.tar.gz${EXT}"
+UPLOADS_EVERY="${UPLOADS_EVERY:-weekly}"
+UPLOADS_KEEP="${UPLOADS_KEEP:-2}"
+have_uploads_archive=$(find "$BACKUP_ROOT" -maxdepth 1 -type f -name 'uploads_*.tar.gz*' | head -1)
+do_uploads=no
+case "$UPLOADS_EVERY" in
+  daily) do_uploads=yes ;;
+  weekly) { [ "$(date +%u)" = 7 ] || [ -z "$have_uploads_archive" ]; } && do_uploads=yes ;;
+  never) do_uploads=no ;;
+  *) echo "UPLOADS_EVERY must be weekly, daily or never"; exit 1 ;;
+esac
+if [ "$do_uploads" = yes ] && [ -d "$APP_DIR/uploads" ]; then
+  # Never fill the disk: the archive needs about the size of uploads/; keep 1 GB spare for the other apps.
+  need_kb=$(( $(du -sk "$APP_DIR/uploads" | cut -f1) + 1048576 ))
+  free_kb=$(df -Pk "$BACKUP_ROOT" | awk 'NR==2{print $4}')
+  if [ "$free_kb" -lt "$need_kb" ]; then
+    echo "WARNING: uploads archive skipped, not enough free disk ($((free_kb/1024)) MB free, $((need_kb/1024)) MB needed)"
+  else
+    tar -czf - -C "$APP_DIR" uploads | encrypt_if_set > "$BACKUP_ROOT/uploads_${STAMP}.tar.gz${EXT}"
+    chmod 600 "$BACKUP_ROOT/uploads_${STAMP}.tar.gz${EXT}"
+  fi
 fi
 
-find "$BACKUP_ROOT" -type f \( -name 'db_*.sql.gz*' -o -name 'uploads_*.tar.gz*' \) -mtime +"$KEEP_DAYS" -delete
+# Database backups: keep KEEP_DAYS days. Uploads archives: keep the newest UPLOADS_KEEP.
+find "$BACKUP_ROOT" -maxdepth 1 -type f -name 'db_*.sql.gz*' -mtime +"$KEEP_DAYS" -delete
+ls -1t "$BACKUP_ROOT"/uploads_*.tar.gz* 2>/dev/null | tail -n +$((UPLOADS_KEEP + 1)) | xargs -r rm -f
 
 if [ -n "${OFFSITE_RSYNC_TARGET:-}" ]; then
   rsync -az "$BACKUP_ROOT"/ "$OFFSITE_RSYNC_TARGET"/
 fi
-echo "$(date -Is) backup OK: $DB_OUT"
+echo "$(date -Is) backup OK: $DB_OUT ($(du -h "$DB_OUT" | cut -f1)); all MISA backups now use $(du -sh "$BACKUP_ROOT" | cut -f1)"

@@ -36,7 +36,7 @@ async function main() {
     });
     console.log(`\u2713 admin ready: ${user.email}`);
   }
-  console.log('\nDone. Credentials:');
+  console.log('\nDone. Give each admin their own password with:  npm run set-admin-password -- <email>');
 }
 
 main().catch(e => { console.error(e); process.exit(1); }).finally(() => prisma.$disconnect());

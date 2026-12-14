@@ -46,9 +46,14 @@ proxied to port 3002. Follow the install steps at the top of `deploy/nginx.misam
 (copy, enable, `nginx -t`, reload, then certbot).
 
 ## 6. Backups (do this on day one)
-    chmod +x deploy/*.sh
-    bash deploy/backup.sh                               # test it once by hand
-    ( crontab -l 2>/dev/null; echo "0 2 * * * APP_DIR=/var/www/misa-membership OFFSITE_RSYNC_TARGET= bash /var/www/misa-membership/deploy/backup.sh >> /var/log/misa-backup.log 2>&1" ) | crontab -
+The passphrase lives in `~/misa-secrets/backup.env` (`BACKUP_PASSPHRASE=…`, chmod 600; a copy in the password manager).
+
+    ( set -a; . ~/misa-secrets/backup.env; set +a; bash deploy/backup.sh )   # test it once by hand
+    (crontab -l 2>/dev/null | grep -v 'misa-membership/deploy/backup.sh'; echo '30 1 * * * set -a; . $HOME/misa-secrets/backup.env; set +a; bash /var/www/misa-membership/deploy/backup.sh >> /var/backups/misa/backup.log 2>&1') | crontab -
+
+Disk use: the database is dumped every night and kept 14 days (a few MB each). The uploaded documents are
+archived once a week (Sundays) and only the newest 2 archives are kept (`UPLOADS_EVERY`, `UPLOADS_KEEP`); the
+archive is skipped with a WARNING in the log when the disk is too full. Check with `du -sh /var/backups/misa`.
 
 A backup that lives only on this server is not enough: this is how the previous server's data was lost.
 Set `OFFSITE_RSYNC_TARGET` to another machine (or download the files regularly), and every month restore one
